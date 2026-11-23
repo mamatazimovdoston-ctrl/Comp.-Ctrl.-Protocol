@@ -231,11 +231,63 @@ class PdfTools:
         await self.show_queue(message, heading, lines or ["Navbat bo‘sh."],
                               CONTINUE if lines else ".doc yoki .docx yuboring.", WORD_KEYS)
 
-    async def pdf_queue(self, message, session):
-        lines = [f"{index}. {item.name} ({item.pages} sahifa)"
-                 for index, item in enumerate(session.pdfs, 1)]
-        await self.show_queue(message, "PDF navbati", lines or ["Navbat bo‘sh."],
-                              "Kamida ikkita PDF yuboring va «Birlashtirish»ni bosing.", PDF_KEYS)
+    async def pdf_queue(self, message, session, prefix="", page=0):
+        files = session.pdfs
+        last = max(0, (len(files) - 1) // 8)
+        page = min(page, last)
+        lines = []
+        rows = []
+        for index, item in enumerate(files[page * 8:(page + 1) * 8], page * 8 + 1):
+            lines.append(f"{index}. {item.name} · {item.pages} sahifa")
+            rows.append([InlineKeyboardButton(
+                text=f"{index}. O‘chirish · {item.name[:30]}", callback_data=f"pq:remove:{item.path.stem}",
+            )])
+        rows.extend(self.page_buttons(page, last, lambda number: f"pq:list:{number}"))
+        rows.extend([
+            [InlineKeyboardButton(text="Yana PDF qo‘shish", callback_data="pq:more")],
+            [InlineKeyboardButton(text=MERGE, callback_data="pq:merge")],
+            [InlineKeyboardButton(text=CANCEL, callback_data="pq:cancel"),
+             InlineKeyboardButton(text="Word va PDF menyusi", callback_data="pq:menu")],
+        ])
+        file_list = "\n".join(lines) if lines else "Navbat bo‘sh."
+        total = f"Jami: {len(files)} fayl · {sum(item.pages for item in files)} sahifa"
+        await message.answer(f"PDF birlashtirish\n\n{prefix}{file_list}\n\n{total}",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+    async def pdf_action(self, callback, session):
+        message = callback.message
+        parts = callback.data.split(":")
+        action = parts[1]
+        if action == "remove" and len(parts) == 3:
+            for index, item in enumerate(session.pdfs):
+                if item.path.stem == parts[2]:
+                    item.remove()
+                    del session.pdfs[index]
+                    session.active = True
+                    session.mode = "pdf"
+                    await callback.answer("PDF navbatdan o‘chirildi.")
+                    await self.pdf_queue(message, session, f"«{item.name}» navbatdan o‘chirildi.\n\n", index // 8)
+                    return
+        elif action == "list" and len(parts) == 3 and parts[2].isascii() and parts[2].isdigit():
+            session.active = True
+            session.mode = "pdf"
+            await callback.answer()
+            await self.pdf_queue(message, session, page=int(parts[2]))
+            return
+        elif action in ("more", "merge", "cancel", "menu") and len(parts) == 2:
+            session.active = True
+            session.mode = "pdf"
+            await callback.answer()
+            if action == "merge":
+                await self.merge(message, session)
+            elif action == "cancel":
+                await self.cancel(message, session)
+            elif action == "menu":
+                await self.start(message, session)
+            else:
+                await self.pdf_queue(message, session, "Qo‘shimcha PDF fayllarni yuboring.\n\n")
+            return
+        await callback.answer("Bu PDF navbatda yo‘q.", show_alert=True)
 
     @staticmethod
     def group_totals(session):
@@ -358,7 +410,7 @@ class PdfTools:
 
     async def menu_pdf(self, message, session):
         session.mode = "pdf"
-        await self.pdf_queue(message, session)
+        await self.pdf_queue(message, session, "Kamida ikkita PDF fayl yuboring.\n\n")
 
     async def clear_word(self, message, session):
         session.clear_word()
@@ -570,14 +622,22 @@ class PdfTools:
             await message.answer("Menyudan «PDF birlashtirish» amalini tanlang.")
             return
         if len(session.pdfs) < 2:
-            await message.answer("Birlashtirish uchun yana PDF fayl yuboring.", reply_markup=PDF_KEYS)
+            await self.pdf_queue(message, session, "Birlashtirish uchun kamida ikkita PDF kerak.\n\n")
             return
         await message.answer(BUSY)
         result = self.stored(session, "Birlashtirilgan.pdf", ".pdf")
         if await self.send_merged(message, session.pdfs, result, PDF_KEYS):
+            lines = []
+            start = 1
+            for item in session.pdfs:
+                end = start + item.pages - 1
+                span = str(start) if start == end else f"{start}–{end}"
+                lines.append(f"{span} · {item.name}")
+                start = end + 1
             session.clear_merge("pdf")
             session.mode = ""
-            await message.answer("Birlashtirish tugadi.", reply_markup=MAIN_KEYS)
+            await self.show_queue(message, "Yakuniy PDFdagi sahifalar", lines,
+                                  f"Jami {result.pages} sahifa.", MAIN_KEYS)
 
     async def send_merged(self, message, items, result, keys):
         try:

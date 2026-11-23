@@ -286,6 +286,31 @@ class BotIntegration(unittest.IsolatedAsyncioTestCase):
         self.verify(["HISOBOT PAGE 1", "ILOVA PAGE 1", "IZOH PAGE 1", "IZOH PAGE 2"], -2)
         self.verify(["BAYONNOMA PAGE 1", "ILOVA PAGE 1"])
 
+    async def test_edit_standalone_pdf_queue_and_merge_in_order(self):
+        await self.update(ENTRY)
+        await self.update(PDF)
+        await self.update(path=self.y, filename="Hisobot.pdf")
+        await self.update(path=self.x)
+        await self.update(path=self.x)
+        queue = self.api.messages[-1]
+        self.assertIn("3 fayl · 4 sahifa", queue.text)
+        rows = queue.reply_markup.inline_keyboard
+        self.assertNotEqual(rows[1][0].callback_data, rows[2][0].callback_data)
+        duplicate = rows[2][0].callback_data
+        await self.update(callback=duplicate)
+        self.assertIn("2 fayl · 3 sahifa", self.api.messages[-1].text)
+        await self.update(callback=duplicate)
+        self.assertIn("navbatda yo‘q", self.api.callbacks[-1])
+        await self.update(callback="pq:more")
+        await self.update(path=self.y)
+        self.assertIn("3 fayl · 5 sahifa", self.api.messages[-1].text)
+        await self.update(callback="pq:merge")
+        self.assertEqual(len(self.api.sent), 1)
+        self.verify(["IZOH PAGE 1", "IZOH PAGE 2", "ILOVA PAGE 1", "IZOH PAGE 1", "IZOH PAGE 2"])
+        self.assertIn("1–2 · Hisobot.pdf", self.api.messages[-1].text)
+        self.assertIn("4–5 · izoh.pdf", self.api.messages[-1].text)
+        self.assertFalse(self.app.sessions[7].pdfs)
+
     async def test_standalone_invalid_file_and_isolation(self):
         await self.queue_word(self.a)
         await self.update(PDF)
