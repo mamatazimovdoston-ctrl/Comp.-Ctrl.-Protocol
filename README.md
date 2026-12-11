@@ -119,3 +119,16 @@ Yakunlangan bayonnomaning maydonlari va tanlangan PNG rasmi server RAM xotirasid
 - **Asosiy menyu** tugmasi bayonnoma menyusiga qaytaradi. **Bekor qilish** yoki `/bekor` Word/PDF bo‘limidagi faol navbatni tozalaydi.
 
 `MAX_FILE_MIB` kiruvchi faylning hajm chegarasini belgilaydi (standart 19 MiB, 1–19 oralig‘i). `FILE_TTL_SECONDS` navbatdagi fayllar va Word → PDF natijalarini saqlash muddatini belgilaydi (standart 3600 soniya). `CONVERSION_TIMEOUT_SECONDS` bitta Word konvertatsiyasining vaqt chegarasini belgilaydi (standart 90 soniya).
+
+## Xodimlar boshqaruvi
+
+Bo‘limni yoqish uchun botning `ALLOWED_USER_IDS` ro‘yxatini sozlang va doimiy disk ulang.
+Railway’dagi ulangan disk avtomatik tanlanadi. Mahalliy muhitda `STAFF_DB_PATH` orqali
+SQLite fayli manzilini belgilang. Doimiy disk yoki ochiq ko‘rsatilgan mahalliy yo‘l
+mavjud bo‘lsa, bo‘lim adminning asosiy menyusida ko‘rinadi.
+
+**Excel import** qatorlar va moslanmagan ustunlarni tekshiradi, so‘ng tasdiq bilan tayyor
+qatorlarni kiritadi. Band yozuv uchun F.I.O. va tug‘ilgan sana, vakant yozuv uchun hudud,
+sud, ixtisoslik, lavozim va stavka takrorni aniqlashga ishlatiladi.
+**Excel eksport** bazadagi ro‘yxat va hisobotlarning joriy hisoblangan qiymatlarini
+varaqlarga chiqaradi. Hisobotlar botda hudud, sud va ixtisoslik bo‘yicha filtrlanadi.

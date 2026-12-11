@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import os
+import sqlite3
 import time
 import secrets
 from dataclasses import dataclass, field, replace
@@ -15,6 +17,8 @@ from document_generator import Record, validate_text, parse_date, uz_date, filen
 from image_processor import prepare_options
 from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
+from staff_data import StaffStore
+from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, StaffMenu
 
 NEW='📝 Yangi bayonnoma yaratish'; SAMPLE='📄 Bayonnoma namunasini ko‘rish'; HELP='ℹ️ Yordam'
 KEEP='🖼 Namunadagi rasmni qoldirish'; MAKE='✅ Bayonnomani tayyorlash'; EDIT='✏️ Tahrirlash'; CANCEL='❌ Bekor qilish'
@@ -104,6 +108,13 @@ locks: dict[int,asyncio.Lock]={}
 workers=asyncio.Semaphore(2)
 dp=Dispatcher()
 pdf_tools: PdfTools | None = None
+staff_menu: StaffMenu | None = None
+
+
+def main_menu():
+    if staff_menu is not None:
+        return keyboard([NEW], [ENTRY, STAFF_ENTRY], [SAMPLE, HELP])
+    return MENU
 
 async def ask(m,s):
     await m.answer(QUESTIONS[s.step],reply_markup=keyboard([KEEP],[CANCEL]) if s.step==6 else keyboard([CANCEL]))
@@ -123,7 +134,7 @@ async def generate_and_send(m,s):
         sessions.pop(m.from_user.id,None)
         s.image=None;s.values.clear()
         await m.answer(f'✅ Bayonnoma tayyor!\nJoriy yozuv: {SCRIPTS[record.script]}\n\nShu bayonnomani boshqa yozuvda olish uchun tanlang. Ma’lumot va rasm 30 daqiqa saqlanadi (oxirgi 5 ta bayonnoma).',reply_markup=document_buttons(token))
-        await m.answer('Yangi bayonnoma yaratishingiz yoki yuqoridagi tugmalardan foydalanishingiz mumkin.',reply_markup=MENU)
+        await m.answer('Yangi bayonnoma yaratishingiz yoki yuqoridagi tugmalardan foydalanishingiz mumkin.',reply_markup=main_menu())
     except ValueError as exc:
         await m.answer(str(exc),reply_markup=CONFIRM)
     except Exception as exc:
@@ -144,6 +155,25 @@ async def handle(m):
     if s and s.busy:
         await m.answer('Hujjatlar tayyorlanmoqda. Iltimos, kuting.');return
     pdf_session = pdf_tools.sessions.get(uid) if pdf_tools else None
+    if staff_menu is not None:
+        if text == STAFF_ENTRY and uid in ALLOWED_USER_IDS:
+            if pdf_session:
+                pdf_session.active = False
+            await staff_menu.open(m, uid)
+            return
+        if uid in staff_menu.sessions:
+            if text in {STAFF_BACK, "/start", ENTRY, NEW, SAMPLE, HELP, "/help", "/cancel", CANCEL}:
+                staff_menu.sessions.pop(uid, None)
+                if text == STAFF_BACK:
+                    await m.answer("Kerakli amalni tanlang.", reply_markup=main_menu())
+                    return
+            elif uid in ALLOWED_USER_IDS:
+                try:
+                    await staff_menu.handle(m, uid)
+                except Exception as exc:
+                    logging.error("Staff menu failure: %s", type(exc).__name__)
+                    await m.answer("Amalni bajarib bo‘lmadi. Qayta urinib ko‘ring.")
+                return
     if text == ENTRY and pdf_tools:
         pdf_session = pdf_tools.session_for(uid)
         pdf_session.expire()
@@ -153,7 +183,7 @@ async def handle(m):
         if text in {'/start', BACK, NEW, SAMPLE, HELP, '/help', CANCEL, '/cancel'}:
             pdf_session.active = False
             if text == BACK:
-                await m.answer('Kerakli amalni tanlang.', reply_markup=MENU)
+                await m.answer('Kerakli amalni tanlang.', reply_markup=main_menu())
                 return
         else:
             pdf_session.expire()
@@ -165,16 +195,16 @@ async def handle(m):
             return
     if text in {'/start',CANCEL,'/cancel'}:
         sessions.pop(uid,None)
-        await m.answer('Assalomu alaykum!\n\nSud xodimlari bilan o‘tkazilgan suhbat bayonnomalarini avtomatik tayyorlash tizimiga xush kelibsiz.\n\nBayonnoma tayyorlash uchun quyidagi tugmani bosing.',reply_markup=MENU);return
+        await m.answer('Assalomu alaykum!\n\nSud xodimlari bilan o‘tkazilgan suhbat bayonnomalarini avtomatik tayyorlash tizimiga xush kelibsiz.\n\nBayonnoma tayyorlash uchun quyidagi tugmani bosing.',reply_markup=main_menu());return
     if text==HELP or text=='/help':
-        await m.answer('Yangi bayonnoma tugmasini bosing va 7 bosqichni bajaring. Sana: KK.OO.YYYY. Rasm: JPG/PNG, 10 MB gacha. Tasdiqlashdan oldin har bir maydonni tahrirlash mumkin. /cancel — bekor qilish. Ma’lumotlar 30 daqiqa faollik bo‘lmasa o‘chadi. Bot qayta ishga tushsa, so‘rovni boshidan kiriting. Maxfiylik uchun shaxsiy chatdan foydalaning.',reply_markup=MENU);return
+        await m.answer('Yangi bayonnoma tugmasini bosing va 7 bosqichni bajaring. Sana: KK.OO.YYYY. Rasm: JPG/PNG, 10 MB gacha. Tasdiqlashdan oldin har bir maydonni tahrirlash mumkin. /cancel — bekor qilish. Ma’lumotlar 30 daqiqa faollik bo‘lmasa o‘chadi. Bot qayta ishga tushsa, so‘rovni boshidan kiriting. Maxfiylik uchun shaxsiy chatdan foydalaning.',reply_markup=main_menu());return
     if text==SAMPLE:
         await m.answer_document(FSInputFile(TEMPLATE),caption='Asl, o‘zgartirilmagan bayonnoma namunasi.');return
     if text==NEW:
         s=Session(mode='script');sessions[uid]=s
         await m.answer('Bayonnoma qaysi yozuvda tayyorlansin?',reply_markup=SCRIPT_MENU);return
     if not s:
-        await m.answer('Bayonnoma yaratishni boshlang.',reply_markup=MENU);return
+        await m.answer('Bayonnoma yaratishni boshlang.',reply_markup=main_menu());return
     s.touched=time.monotonic()
     if s.mode=='script':
         if text not in SCRIPT_BUTTONS:
@@ -356,7 +386,17 @@ async def expire_sessions():
 async def main():
     if not BOT_TOKEN: raise SystemExit('BOT_TOKEN topilmadi. .env yoki Railway Variables orqali kiriting.')
     if not TEMPLATE.is_file(): raise SystemExit('Word shabloni topilmadi.')
-    global pdf_tools
+    global pdf_tools, staff_menu
+    staff_db_path = os.getenv("STAFF_DB_PATH")
+    mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
+    if not staff_db_path and mount and Path(mount).is_mount():
+        staff_db_path = str(Path(mount) / "staff.sqlite3")
+    if staff_db_path and ALLOWED_USER_IDS:
+        try:
+            staff_menu = StaffMenu(StaffStore(Path(staff_db_path)))
+            print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logging.error("Xodimlar bazasini ochib bo‘lmadi: %s", type(exc).__name__)
     with TemporaryDirectory(prefix='word-pdf-') as directory:
         pdf_tools = PdfTools(
             Path(directory), positive_env('MAX_FILE_MIB', 19, 19) * MIB,
@@ -378,6 +418,7 @@ async def main():
             except asyncio.CancelledError:
                 pass
             pdf_tools = None
+            staff_menu = None
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING)

@@ -1,0 +1,416 @@
+"""Private Telegram menu for the staff register."""
+import asyncio
+from dataclasses import dataclass, field
+from io import BytesIO
+from uuid import uuid4
+
+from aiogram.types import BufferedInputFile, KeyboardButton, ReplyKeyboardMarkup
+
+import staff_data as data
+
+ENTRY = "👥 Xodimlar boshqaruvi"
+BACK = "Botning asosiy menyusi"
+MENU = "Xodimlar menyusi"
+LIST = "Xodimlar ro‘yxati"
+NEW = "Xodim qo‘shish"
+VACANT = "Vakant joy qo‘shish"
+REPORTS = "Hisobotlar"
+IMPORT = "Excel import"
+EXPORT = "Excel eksport"
+SETTINGS = "Menyu sozlamalari"
+NEW_FIELD = "Yangi menyu qo‘shish"
+SAVE = "Saqlash"
+IMPORT_SAVE = "Tasdiqlash va import qilish"
+SKIP = "O‘tkazib yuborish"
+NEXT = "Keyingi ›"
+PREVIOUS = "‹ Oldingi"
+REPORT_EXPORT = "Hisobotni Excelga chiqarish"
+ALL = "Barchasi"
+FIELD_TYPES = {"Tanlash": "choice", "Matn": "text", "Sana": "date", "Son": "number"}
+PAGE_SIZE = 10
+
+
+def keys(labels):
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=label)] for label in labels],
+                               resize_keyboard=True)
+
+
+def display(value):
+    return data.convert(str(value), "latin").strip()
+
+
+@dataclass
+class StaffSession:
+    mode: str = "menu"
+    record: dict = field(default_factory=dict)
+    key: int | None = None
+    pending: list | None = None
+    choices: dict = field(default_factory=dict)
+    items: list = field(default_factory=list)
+    index: int = 0
+    page: int = 0
+    is_vacant: bool = False
+    editing: bool = False
+    report: int | str = 0
+    filters: dict = field(default_factory=dict)
+    custom_field: dict = field(default_factory=dict)
+
+
+class StaffMenu:
+    def __init__(self, store):
+        self.store = store
+        self.sessions = {}
+
+    async def open(self, message, uid):
+        self.sessions[uid] = StaffSession()
+        await message.answer("Xodimlar boshqaruvi", reply_markup=keys(
+            [LIST, NEW, VACANT, REPORTS, IMPORT, EXPORT, SETTINGS, BACK]))
+
+    async def paged(self, message, session, heading, rows, extras=()):
+        session.items = rows
+        last = max(0, (len(rows) - 1) // PAGE_SIZE)
+        session.page = max(0, min(session.page, last))
+        start = session.page * PAGE_SIZE
+        visible = rows[start:start + PAGE_SIZE]
+        session.choices = {f"{index}. {name[:74]}": value
+                           for index, (name, value) in enumerate(visible, start + 1)}
+        buttons = list(session.choices)
+        if session.page > 0:
+            buttons.append(PREVIOUS)
+        if session.page < last:
+            buttons.append(NEXT)
+        await message.answer(heading, reply_markup=keys([*buttons, *extras, MENU, BACK]))
+
+    async def prompt(self, message, session):
+        custom = self.store.custom()
+        fields = data.fields(custom)
+        while session.index < len(fields):
+            key, label, _, kind = fields[session.index]
+            if session.is_vacant and key not in data.CORE:
+                session.index += 1
+                continue
+            if key == "card_end" and data.norm(session.record.get("card")) == data.norm("ЙЎҚ"):
+                session.record.pop(key, None)
+                session.index += 1
+                continue
+            break
+        if session.index >= len(fields):
+            await self.review(message, session)
+            return
+        key, label, _, kind = fields[session.index]
+        required = key in data.CORE or (not session.is_vacant and (key in {"name", "birth", "kind"}
+                   or any(item["key"] == key and item["required"] for item in custom)))
+        extras = () if required else (SKIP,)
+        current = session.record.get(key)
+        note = f"\nHozirgi qiymat: {display(current)}" if current else ""
+        session.mode = "field"
+        if kind == "choice":
+            options = data.options(key, session.record, custom)
+            if key == "rate":
+                options = [v for v in options if v.startswith("Вакант") == session.is_vacant]
+            await self.paged(message, session, f"{label}ni tanlang.{note}",
+                             [(display(option), option) for option in options], extras)
+        else:
+            session.choices.clear()
+            hint = " · KK.OO.YYYY" if kind == "date" else ""
+            await message.answer(f"{label}{hint}{note}",
+                                 reply_markup=keys([*extras, MENU, BACK]))
+
+    async def review(self, message, session):
+        session.mode = "review"
+        rows = []
+        for key, label, _, _ in data.fields(self.store.custom()):
+            if not session.is_vacant or key in data.CORE:
+                value = display(session.record.get(key, "—"))
+                rows.append((f"{label} · {value}", key))
+        name = session.record.get("name", "Vakant joy")
+        heading = f"{name}\nTahrirlash uchun maydonni tanlang."
+        if session.record.get("birth"):
+            heading += f"\nYoshi: {data.age(session.record, data.today())}"
+        await self.paged(message, session, heading, rows, (SAVE,))
+
+    async def list_records(self, message, session, query=""):
+        entries = self.store.records()
+        rows = [(record.get("name") or f"Vakant · {display(record['position'])}", key)
+                for key, record in entries if not query or data.norm(query) in data.norm(
+                    record.get("name") or record.get("position"))]
+        session.mode = "list"
+        await self.paged(message, session, f"Ro‘yxat · {len(rows)} yozuv\nQidirish uchun F.I.O. yozing.", rows)
+
+    async def reports(self, message, session):
+        session.mode = "reports"
+        rows = [(title, index) for index, (_, title, _) in enumerate(data.REPORTS)]
+        rows.extend((item["label"], item["key"]) for item in self.store.custom() if item["report"])
+        await self.paged(message, session, "Hisobotni tanlang.", rows)
+
+    def report_rows(self, session):
+        records = [record for _, record in self.store.records()]
+        index = session.report if isinstance(session.report, int) else 0
+        custom_key = session.report if isinstance(session.report, str) else None
+        return data.calculate(records, index, session.filters, custom_key=custom_key)
+
+    async def report_view(self, message, session):
+        session.mode = "report"
+        entries = self.report_rows(session)
+        last = max(0, (len(entries) - 1) // PAGE_SIZE)
+        session.page = max(0, min(session.page, last))
+        start = session.page * PAGE_SIZE
+        rows = [" / ".join(display(v) for v in values) + f" · {count}"
+                for values, count in entries[start:start + PAGE_SIZE]]
+        unit = "stavka" if session.report in (6, 7) else "xodim"
+        title = (data.REPORTS[session.report][1] if isinstance(session.report, int)
+                 else next(item["label"] for item in self.store.custom() if item["key"] == session.report))
+        total = sum(count for _, count in entries)
+        buttons = ["Hudud filtri", "Sud filtri", "Ixtisoslik filtri"]
+        if session.page:
+            buttons.append(PREVIOUS)
+        if session.page < last:
+            buttons.append(NEXT)
+        criteria = ", ".join(display(value) for value in session.filters.values())
+        await message.answer(f"{title} · Jami {total} {unit}\n{criteria or ALL}\n\n" +
+                             ("\n".join(rows) if rows else "Ma’lumot yo‘q."),
+                             reply_markup=keys([*buttons, REPORT_EXPORT, REPORTS, MENU, BACK]))
+
+    async def filter_options(self, message, session, key):
+        records = [record for _, record in self.store.records()]
+        value_set = {record[key] for record in records if record.get(key)
+                     and (key != "court" or not session.filters.get("region")
+                          or record.get("region") == session.filters["region"])}
+        await self.paged(message, session, f"{data.LABELS[key]} filtrini tanlang.",
+                         [(display(value), value) for value in sorted(value_set)], (ALL,))
+
+    async def export(self, message, session=None):
+        records = [record for _, record in self.store.records()]
+        index = session.report if session else None
+        custom_key = index if isinstance(index, str) else None
+        if custom_key:
+            index = 0
+        file = await asyncio.to_thread(data.export_xlsx, records, self.store.custom(),
+                                       index, session.filters if session else None, custom_key)
+        await message.answer_document(BufferedInputFile(file, filename="Hisobot.xlsx" if session else "Xodimlar.xlsx"))
+
+    async def upload(self, message, session):
+        doc = message.document
+        if not doc or not (doc.file_name or "").lower().endswith(".xlsx"):
+            await message.answer("To‘ldirilgan .xlsx faylni yuboring.")
+            return
+        if doc.file_size is None or doc.file_size > 8 * 1024 * 1024:
+            await message.answer("Excel hajmi 8 MB gacha bo‘lishi kerak.")
+            return
+        buffer = BytesIO()
+        await message.bot.download(doc, destination=buffer)
+        try:
+            rows, issues, invalid, unknown = await asyncio.to_thread(
+                data.read_import, buffer.getvalue(), self.store.custom(),
+                [record for _, record in self.store.records()])
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        except Exception:
+            await message.answer("Excel faylini o‘qib bo‘lmadi.")
+            return
+        session.pending = rows
+        information = f"Importga tayyor: {len(rows)}\nTekshirish kerak: {invalid}"
+        if unknown:
+            information += "\nMoslanmagan ustunlar: " + ", ".join(unknown)
+        if issues:
+            information += "\n\n" + "\n".join(issues)
+        await message.answer(information[:3500], reply_markup=keys(
+            [*([IMPORT_SAVE] if rows else []), IMPORT, MENU, BACK]))
+
+    async def settings(self, message, session):
+        session.mode = "settings"
+        await message.answer("Mavjud qo‘shimcha maydonlar\n" +
+                             ("\n".join(item["label"] for item in self.store.custom())[:3000] or "Hozircha yo‘q."),
+                             reply_markup=keys([NEW_FIELD, MENU, BACK]))
+
+    async def custom_input(self, message, session, text):
+        key = session.mode
+        definition = session.custom_field
+        if key == "custom_name":
+            if not data.norm(text) or len(text.strip()) > 45:
+                raise ValueError("Maydon nomi 1–45 belgidan iborat bo‘lsin")
+            definition["label"] = text.strip()
+            session.mode = "custom_type"
+            await message.answer("Maydon turini tanlang.", reply_markup=keys([*FIELD_TYPES, MENU, BACK]))
+        elif key == "custom_type":
+            if text not in FIELD_TYPES:
+                raise ValueError("Maydon turini tugmadan tanlang")
+            definition["type"] = FIELD_TYPES[text]
+            if definition["type"] == "choice":
+                session.mode = "custom_choices"
+                await message.answer("Variantlarni alohida qatorlarda yozing.")
+            else:
+                await self.custom_required(message, session)
+        elif key == "custom_choices":
+            choices = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+            if not 2 <= len(choices) <= 50 or any(len(label) > 60 for label in choices):
+                raise ValueError("2–50 ta variant kiriting, har biri 60 belgigacha")
+            definition["choices"] = choices
+            await self.custom_required(message, session)
+        elif key == "custom_required":
+            if text not in ("Ha", "Yo‘q"):
+                raise ValueError("Ha yoki Yo‘qni tanlang")
+            definition["required"] = text == "Ha"
+            if definition["type"] == "choice":
+                session.mode = "custom_report"
+                await message.answer("Bu maydon bo‘yicha hisobot ham kerakmi?", reply_markup=keys(["Ha", "Yo‘q", MENU, BACK]))
+            else:
+                await self.custom_review(message, session)
+        elif key == "custom_report":
+            if text not in ("Ha", "Yo‘q"):
+                raise ValueError("Ha yoki Yo‘qni tanlang")
+            definition["report"] = text == "Ha"
+            await self.custom_review(message, session)
+        elif key == "custom_confirm" and text == SAVE:
+            self.store.add_field(definition)
+            await message.answer("Yangi maydon qo‘shildi.")
+            await self.settings(message, session)
+
+    async def custom_required(self, message, session):
+        session.mode = "custom_required"
+        await message.answer("Maydon majburiy bo‘lsinmi?", reply_markup=keys(["Ha", "Yo‘q", MENU, BACK]))
+
+    async def custom_review(self, message, session):
+        session.mode = "custom_confirm"
+        definition = session.custom_field
+        kind = next(label for label, value in FIELD_TYPES.items() if value == definition["type"])
+        await message.answer(f"{definition['label']} · {kind}\nMajburiy: {'Ha' if definition['required'] else 'Yo‘q'}"
+                             f"\nHisobot: {'Ha' if definition['report'] else 'Yo‘q'}",
+                             reply_markup=keys([SAVE, MENU, BACK]))
+
+    async def handle(self, message, uid):
+        session = self.sessions[uid]
+        text = message.text or ""
+        if text == MENU:
+            await self.open(message, uid)
+            return
+        try:
+            await self.action(message, session, text)
+        except ValueError as exc:
+            await message.answer(str(exc))
+
+    async def action(self, message, session, text):
+        mode = session.mode
+        choice = session.choices.get(text)
+        if mode == "menu":
+            if text in (NEW, VACANT):
+                session.is_vacant = text == VACANT
+                await self.prompt(message, session)
+            elif text == LIST:
+                await self.list_records(message, session)
+            elif text == REPORTS:
+                await self.reports(message, session)
+            elif text == EXPORT:
+                await self.export(message)
+            elif text == SETTINGS:
+                await self.settings(message, session)
+            elif text == IMPORT:
+                session.mode = "import"
+                await message.answer("To‘ldirilgan .xlsx faylni yuboring.", reply_markup=keys([MENU, BACK]))
+            return
+        if text in (NEXT, PREVIOUS):
+            session.page += 1 if text == NEXT else -1
+            if mode == "field":
+                await self.prompt(message, session)
+            elif mode == "review":
+                await self.review(message, session)
+            elif mode == "reports":
+                await self.reports(message, session)
+            elif mode == "report":
+                await self.report_view(message, session)
+            elif mode == "list":
+                await self.paged(message, session, "Xodimlar ro‘yxati", session.items)
+            elif mode.startswith("filter_"):
+                await self.filter_options(message, session, mode[7:])
+            return
+        if mode == "field":
+            key, label, _, kind = data.fields(self.store.custom())[session.index]
+            if text == SKIP:
+                value = None
+            elif not text or (kind == "choice" and choice is None):
+                raise ValueError("Qiymatni kiriting yoki tugmadan tanlang")
+            else:
+                value = data.clean_value(key, kind, choice if kind == "choice" else text,
+                                         session.record, self.store.custom())
+            previous = session.record.get(key)
+            if value is None:
+                session.record.pop(key, None)
+            else:
+                session.record[key] = value
+            if key == "region" and value != previous:
+                session.record.pop("court", None)
+            if key == "card" and data.norm(value) == data.norm("ЙЎҚ"):
+                session.record.pop("card_end", None)
+            session.page = 0
+            if session.key is not None or session.editing:
+                await self.review(message, session)
+            else:
+                session.index += 1
+                await self.prompt(message, session)
+        elif mode == "review":
+            if text == SAVE:
+                self.store.save(session.record, session.key)
+                await message.answer("Yozuv saqlandi.")
+                await self.open(message, message.from_user.id)
+            elif choice is not None:
+                session.index = next(i for i, entry in enumerate(data.fields(self.store.custom())) if entry[0] == choice)
+                session.editing = True
+                session.page = 0
+                await self.prompt(message, session)
+        elif mode == "list":
+            if choice is not None:
+                row = next((record for key, record in self.store.records() if key == choice), None)
+                if row is None:
+                    raise ValueError("Yozuv topilmadi")
+                session.record, session.key = row, choice
+                session.is_vacant = data.vacant(row)
+                session.page = 0
+                await self.review(message, session)
+            elif text:
+                session.page = 0
+                await self.list_records(message, session, text)
+        elif mode == "import":
+            if text == IMPORT_SAVE and session.pending is not None:
+                count = self.store.import_rows(session.pending)
+                session.pending = None
+                await message.answer(f"{count} ta yozuv import qilindi.")
+                await self.open(message, message.from_user.id)
+            elif text == IMPORT:
+                session.pending = None
+                await message.answer("To‘ldirilgan .xlsx faylni yuboring.")
+            else:
+                await self.upload(message, session)
+        elif mode == "reports" and choice is not None:
+            session.report, session.page = choice, 0
+            session.filters.clear()
+            await self.report_view(message, session)
+        elif mode == "report":
+            mapping = {"Hudud filtri": "region", "Sud filtri": "court", "Ixtisoslik filtri": "specialty"}
+            if text == REPORT_EXPORT:
+                await self.export(message, session)
+            elif text == REPORTS:
+                session.page = 0
+                await self.reports(message, session)
+            elif text in mapping:
+                key = mapping[text]
+                session.mode = "filter_" + key
+                session.page = 0
+                await self.filter_options(message, session, key)
+        elif mode.startswith("filter_"):
+            key = mode[7:]
+            if text == ALL or choice is not None:
+                if text == ALL:
+                    session.filters.pop(key, None)
+                else:
+                    session.filters[key] = choice
+                if key == "region":
+                    session.filters.pop("court", None)
+                session.page = 0
+                await self.report_view(message, session)
+        elif mode == "settings" and text == NEW_FIELD:
+            session.custom_field = {"key": "custom_" + uuid4().hex, "report": False}
+            session.mode = "custom_name"
+            await message.answer("Yangi maydon nomini yozing.", reply_markup=keys([MENU, BACK]))
+        elif mode.startswith("custom_"):
+            await self.custom_input(message, session, text)
