@@ -5,5 +5,4 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
-USER 10001:10001
-CMD ["python", "bot.py"]
+CMD ["python", "start_bot.py"]
