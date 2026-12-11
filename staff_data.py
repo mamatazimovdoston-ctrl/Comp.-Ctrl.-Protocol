@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Font, PatternFill
+from copy import copy
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
@@ -199,6 +200,10 @@ class StaffStore:
                 if not db.execute("UPDATE records SET body=? WHERE id=?", (body, key)).rowcount:
                     raise ValueError("Yozuv topilmadi")
 
+    def delete(self, key):
+        with closing(self.connect()) as db, db:
+            return bool(db.execute("DELETE FROM records WHERE id=?", (key,)).rowcount)
+
     def import_rows(self, rows):
         custom = self.custom()
         with closing(self.connect()) as db, db:
@@ -266,6 +271,10 @@ APPROVABLE_FIELDS = {"position", "kind", "gender", "nationality", "education", "
 
 
 def parse_record(raw, custom, allow_original=False, positions=()):
+    # Some rows in the source put the card's yes/no flag one column to the right.
+    misplaced_card = norm(raw.get("card_end")) in {norm(value) for value in CATALOG["card"]}
+    if not raw.get("card") and misplaced_card:
+        raw = raw | {"card": raw["card_end"], "card_end": None}
     record, errors = {}, {}
     for key, title, _, kind in fields(custom):
         try:
@@ -453,86 +462,141 @@ def header_style(sheet, number):
     sheet.auto_filter.ref = f"A{number}:{get_column_letter(sheet.max_column)}{sheet.max_row}"
 
 
-def catalog_sheet(book, register, custom, positions):
-    lookup = book.create_sheet("база")
-    pairs = sorted(CATALOG["court_pairs"], key=lambda pair: pair[0])
-    for index, (region, court) in enumerate(pairs, 1):
-        lookup.cell(index, 1, region)
-        lookup.cell(index, 2, court)
-    for name, col in (("StaffCourtRegions", "A"), ("StaffCourts", "B")):
-        book.defined_names.add(DefinedName(name, attr_text=f"'база'!${col}$1:${col}${len(pairs)}"))
-    validation = DataValidation(type="list", formula1="OFFSET(INDEX(StaffCourts,1),MATCH($B8,StaffCourtRegions,0)-1,0,COUNTIF(StaffCourtRegions,$B8),1)", allow_blank=True)
-    register.add_data_validation(validation)
-    validation.add("C8:C5040")
+TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
+REGISTER_LAST_ROW = 5040
 
-    column = 3
-    for index, (key, _, _, kind) in enumerate(fields(custom), 2):
-        if key == "court" or kind != "choice":
-            continue
-        choices = options(key, {}, custom, positions)
-        if key == "rate":
-            choices = CATALOG["rate"]
-        if not choices:
-            continue
-        for offset, value in enumerate(choices, 1):
-            cell = lookup.cell(offset, column, value)
-            if isinstance(value, str):
+
+def put_value(sheet, row, column, value):
+    cell = sheet.cell(row, column)
+    cell.value = value
+    if isinstance(value, str):
+        cell.data_type = "s"
+    return cell
+
+
+def localize_workbook(book, script):
+    # Keep named lookup identifiers stable so dependent dropdown formulas remain valid.
+    rename = {tab.title: convert(tab.title, script)[:31] for tab in book if tab.sheet_state == "visible"}
+    references = re.compile(r"('([^']+)'|([\wЎўҚқҒғҲҳ]+))!")
+    def rewrite(formula):
+        return references.sub(lambda match: (
+            "'" + rename[match[2] or match[3]] + "'!"
+            if (match[2] or match[3]) in rename and rename[match[2] or match[3]] != (match[2] or match[3])
+            else match[0]), formula)
+    for name in book.defined_names.values():
+        name.attr_text = rewrite(name.attr_text)
+    for tab in book:
+        for cell in tab._cells.values():
+            if cell.data_type == "s" and isinstance(cell.value, str):
+                cell.value = convert(cell.value, script)
                 cell.data_type = "s"
-        letter = get_column_letter(column)
+            elif cell.data_type == "f":
+                cell.value = rewrite(cell.value)
+                if tab.title in ("Вакант", "Вакант (2)"):
+                    cell.value = re.sub(r'"([^"]*[А-Яа-яЎўҚқҒғҲҳ][^"]*)"',
+                                        lambda m: '"' + convert(m[1], script) + '"', cell.value)
+        for validation in tab.data_validations.dataValidation:
+            if validation.formula1:
+                validation.formula1 = rewrite(validation.formula1)
+                if validation.formula1.startswith('"'):
+                    validation.formula1 = convert(validation.formula1, script)
+        if tab.title in rename:
+            tab.title = rename[tab.title]
+
+
+def template_book(records, custom, report, filters, positions):
+    book = load_workbook(TEMPLATE, keep_links=False)
+    roster = book.worksheets[0]
+    lookup = book["база"]
+    if filters:
+        records = [record for record in records if all(record.get(key) == value for key, value in filters.items())]
+    if len(records) > REGISTER_LAST_ROW - 7:
+        raise ValueError(f"Namuna {REGISTER_LAST_ROW - 7} ta yozuvni sig‘diradi.")
+    for column, item in enumerate(custom, 25):
+        put_value(roster, 6, column, item["label"])._style = copy(roster["V6"]._style)
+        if item["type"] != "choice":
+            continue
+        options_column = 24 + column - 25
+        letter = get_column_letter(options_column)
+        for row, value in enumerate(item["choices"], 1):
+            put_value(lookup, row, options_column, value)
         name = f"StaffChoices{column}"
-        book.defined_names.add(DefinedName(name, attr_text=f"'база'!${letter}$1:${letter}${len(choices)}"))
-        # Custom fields follow X, including custom fields that are not dropdowns.
-        target = get_column_letter(index if index <= 22 else index + 2)
+        book.defined_names.add(DefinedName(name, attr_text=f"'база'!${letter}$1:${letter}${len(item['choices'])}"))
         validation = DataValidation(type="list", formula1=name, allow_blank=True)
-        register.add_data_validation(validation)
-        validation.add(f"{target}8:{target}5040")
-        column += 1
-    lookup.sheet_state = "hidden"
+        roster.add_data_validation(validation)
+        letter = get_column_letter(column)
+        validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
+
+    extra_positions = list(dict.fromkeys(positions))
+    for row, value in enumerate(extra_positions, 32):
+        put_value(lookup, row, 7, value)
+    book.defined_names["лавозим"].attr_text = f"'база'!$G$5:$G${31 + len(extra_positions)}"
+    list_columns = {"худуд": "B", "Судлар": "C", "суд": "D", "лавозим": "F",
+                    "ходим": "G", "ставка": "J", "жинс": "K", "миллат": "L",
+                    "малумот": "N", "даража": "O", "орган": "Q", "ха": "R"}
+    for validation in roster.data_validations.dataValidation:
+        if validation.type == "date":
+            validation.sqref = " ".join(f"{column}8:{column}{REGISTER_LAST_ROW}" for column in "HIMPSU")
+        elif validation.type == "list":
+            column = list_columns.get(validation.formula1)
+            if (validation.formula1 or "").startswith('"'):
+                column = "V"
+            if column:
+                validation.sqref = f"{column}8:{column}{REGISTER_LAST_ROW}"
+
+    for row in range(8, REGISTER_LAST_ROW + 1):
+        roster.cell(row, 24).value = f'=IF(AND(ISNUMBER(M{row}),M{row}>0,M{row}<=$C$5),DATEDIF(M{row},$C$5,"Y"),0)'
+    for row, record in enumerate(records, 8):
+        for column, (key, _, _, kind) in enumerate(FIELDS, 2):
+            value = record.get(key)
+            if value is not None and kind == "date":
+                value = date.fromisoformat(value)
+            if key == "rate" and value and not vacant(record):
+                value = float(value)
+            put_value(roster, row, column, value)
+        for column, item in enumerate(custom, 25):
+            put_value(roster, row, column, record.get(item["key"]))
+
+    # Preserve the report's rows and formulas while using the current register's court key.
+    vacancy = book["Вакант (2)"]
+    vacancy["B36"] = SAMARKAND_ECONOMIC_COURT
+    courts = {(norm(region), norm(court)): court for region, court in CATALOG["court_pairs"]}
+    for row in range(7, 43):
+        court_cell = vacancy[f"B{row}"]
+        key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
+        if key in courts:
+            court_cell.value = courts[key]
+    if extra_positions:
+        for name, first, last, total, start, end in (
+            ("Вакант", 7, 10, "C", "D", "AC"),
+            ("Вакант (2)", 7, 42, "D", "E", "AD"),
+        ):
+            tab = book[name]
+            for row in range(first, last + 1):
+                tab.cell(row, tab[end + str(row)].column + 1).value = f"=MAX(0,{total}{row}-SUM({start}{row}:{end}{row}))"
+        tab = book["Ходимлар сони"]
+        for row in range(7, 11):
+            for offset in range(4):
+                total = get_column_letter(3 + offset)
+                parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in range(7, 87, 4))
+                tab.cell(row, 87 + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
+
+    book.active = 0 if report is None else report + 1
+    for tab in book.worksheets:
+        tab.sheet_view.tabSelected = tab is book.active
+    return book
 
 
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=()):
-    book = Workbook()
-    sheet = book.active
-    on = today()
-    if report is None and custom_key is None:
-        sheet.title = "РЎЙХАТ"
-        sheet["C1"] = "Суд ходимлари ҳақида маълумот"
-        sheet["C5"] = on
-        append_literal(sheet, ["№", *[original for _, _, original, _ in FIELDS], None, "ёши",
-                               *[item["label"] for item in custom]])
-        for index, record in enumerate(records, 1):
-            values = []
-            for key, _, _, kind in FIELDS:
-                value = record.get(key)
-                if value is not None and kind == "date":
-                    value = date.fromisoformat(value)
-                if key == "rate" and value and not vacant(record):
-                    value = float(value)
-                values.append(value)
-            if index == 1:
-                sheet.cell(7, 24)
-            append_literal(sheet, [index, *values, None, age(record, on) if record.get("birth") else None,
-                                   *[record.get(item["key"]) for item in custom]])
-        header_style(sheet, 6)
-        for i in range(len(REPORTS)):
-            add_report(book.create_sheet(REPORTS[i][0]), records, i)
-        sheet.row_dimensions[6].height = 50
-        for cell in sheet[6]:
-            cell.alignment = Alignment(wrap_text=True, vertical="center")
-        sheet.freeze_panes = "E8"
-        catalog_sheet(book, sheet, custom, positions)
+    if custom_key is None:
+        book = template_book(records, custom, report, filters, positions)
     else:
-        sheet.title = REPORTS[report][0] if custom_key is None else "Hisobot"
-        add_report(sheet, records, report, filters, custom_key, custom)
+        book = Workbook()
+        book.active.title = "Hisobot"
+        add_report(book.active, records, report, filters, custom_key, custom)
+        book.active.protection.sheet = True
     if script:
-        for tab in book:
-            if tab.sheet_state != "hidden":
-                tab.title = convert(tab.title, script)[:31]
-            for row in tab.iter_rows():
-                for cell in row:
-                    if cell.data_type == "s" and isinstance(cell.value, str):
-                        cell.value = convert(cell.value, script)
-                        cell.data_type = "s"
+        localize_workbook(book, script)
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()

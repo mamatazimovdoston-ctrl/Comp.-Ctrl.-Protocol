@@ -130,5 +130,8 @@ mavjud bo‘lsa, bo‘lim adminning asosiy menyusida ko‘rinadi.
 **Excel import** qatorlar va moslanmagan ustunlarni tekshiradi, so‘ng tasdiq bilan tayyor
 qatorlarni kiritadi. Band yozuv uchun F.I.O. va tug‘ilgan sana, vakant yozuv uchun hudud,
 sud, ixtisoslik, lavozim va stavka takrorni aniqlashga ishlatiladi.
-**Excel eksport** bazadagi ro‘yxat va hisobotlarning joriy hisoblangan qiymatlarini
-varaqlarga chiqaradi. Hisobotlar botda hudud, sud va ixtisoslik bo‘yicha filtrlanadi.
+**Excel eksport** yuborilgan namunaning varaq ko‘rinishi, formulalari va
+himoyasini saqlaydi. **РЎЙХАТ** varag‘ini Excelda tahrirlash mumkin. Formulali
+hisobotlar avtomatik yangilanadi. Botda **Xodimlar ro‘yxati** orqali yozuvni
+tahrirlash yoki tasdiq bilan o‘chirish mumkin. Hisobotlar hudud, sud va ixtisoslik
+bo‘yicha filtrlanadi.

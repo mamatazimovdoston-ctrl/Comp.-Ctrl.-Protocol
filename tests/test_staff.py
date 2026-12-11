@@ -224,7 +224,8 @@ def test_approved_position_is_available_for_import_export_and_reports(tmp_path):
     tab, address = next(source_name.destinations)
     assert translated_title in {cell.value for row in book[tab][address] for cell in row}
     report = book[data.REPORTS[0][0]]
-    assert any(row[2] == translated_title and row[-1] == 1 for row in report.iter_rows(values_only=True))
+    assert report["C12"].data_type == "f"
+    assert report["CL7"].value.startswith("=MAX(0,")
 
 
 def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
@@ -247,5 +248,61 @@ def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
     assert data.calculate([criminal], 7, {"specialty": criminal["specialty"]}, on=on)[0][0][1] == court
     assert data.calculate([quarter], 7, filters, on=date(2025, 12, 31))[0][0][1] == court
     excel = load_workbook(BytesIO(data.export_xlsx([assigned, quarter, half], [], report=7, filters=filters)))
-    assert excel.active["B2"].value == "Самарқанд т.с"
-    assert excel.active["E2"].value == 0.75
+    assert excel.active["B36"].value == "Самарқанд т.с"
+    assert excel.active["D36"].data_type == "f"
+
+def test_export_retains_template_layout_and_editing_rules(tmp_path):
+    active, vacant = records()
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    store.import_rows([active, vacant])
+    key, record = store.records()[0]
+    store.save(record | {"name": "Tahrirlangan xodim"}, key)
+    assert store.delete(store.records()[1][0])
+    assert not store.delete(9999)
+    binary = data.export_xlsx([record for _, record in store.records()], [])
+    book = load_workbook(BytesIO(binary))
+    template = load_workbook(data.TEMPLATE)
+    register = book.worksheets[0]
+    assert register["E8"].value == "Tahrirlangan xodim"
+    assert register["J9"].value is None
+    assert not register.protection.sheet
+    assert all(tab.protection.sheet for tab in book.worksheets[1:])
+    assert all(set(tab.merged_cells.ranges) == set(original.merged_cells.ranges)
+               for tab, original in zip(book, template))
+    assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
+    assert book["Ёши"]["F6"].data_type == "f"
+    assert book.calculation.calcMode == "auto"
+
+
+def test_staff_menu_delete_requires_confirmation(tmp_path):
+    from staff_menu import CONFIRM_DELETE, DELETE_RECORD, KEEP_RECORD, LIST
+
+    async def run():
+        store = data.StaffStore(tmp_path / "staff.sqlite3")
+        store.import_rows(list(records()))
+        menu = StaffMenu(store)
+        sent = []
+
+        async def answer(text, **kwargs):
+            sent.append((text, kwargs))
+
+        message = SimpleNamespace(answer=answer, from_user=SimpleNamespace(id=1), text="")
+        await menu.main(message, 1, "cyrillic")
+
+        async def press(label):
+            message.text = convert(label, "cyrillic")
+            await menu.handle(message, 1)
+
+        await press(LIST)
+        first = sent[-1][1]["reply_markup"].keyboard[0][0].text
+        await press(first)
+        await press(DELETE_RECORD)
+        assert len(store.records()) == 2
+        await press(KEEP_RECORD)
+        assert len(store.records()) == 2
+        await press(DELETE_RECORD)
+        await press(CONFIRM_DELETE)
+        assert len(store.records()) == 1
+        assert data.vacant(store.records()[0][1])
+
+    asyncio.run(run())

@@ -22,6 +22,9 @@ EXPORT = "Excel eksport"
 SETTINGS = "Menyu sozlamalari"
 NEW_FIELD = "Yangi menyu qo‘shish"
 SAVE = "Saqlash"
+DELETE_RECORD = "Xodim yozuvini o‘chirish"
+CONFIRM_DELETE = "Ha, yozuvni o‘chirish"
+KEEP_RECORD = "O‘chirishni bekor qilish"
 IMPORT_SAVE = "Tasdiqlash va import qilish"
 SKIP = "O‘tkazib yuborish"
 NEXT = "Keyingi ›"
@@ -184,7 +187,7 @@ class StaffMenu:
         heading = f"{name}\nTahrirlash uchun maydonni tanlang."
         if session.record.get("birth"):
             heading += f"\nYoshi: {data.age(session.record, data.today())}"
-        await self.paged(message, session, heading, rows, (SAVE,))
+        await self.paged(message, session, heading, rows, (SAVE, DELETE_RECORD) if session.key is not None else (SAVE,))
 
     async def list_records(self, message, session, query=""):
         entries = self.store.records()
@@ -496,11 +499,25 @@ class StaffMenu:
                 self.store.save(session.record, session.key)
                 await message.answer("Yozuv saqlandi.")
                 await self.main(message, message.from_user.id, session.script)
+            elif text == DELETE_RECORD and session.key is not None:
+                session.mode = "delete_staff"
+                name = session.record.get("name") or session.record.get("position", "Vakant yozuv")
+                await message.answer(f"«{name}» yozuvi o‘chirilsinmi?",
+                                     reply_markup=keys([CONFIRM_DELETE, KEEP_RECORD, MENU, BACK]))
             elif choice is not None:
                 session.index = next(i for i, entry in enumerate(data.fields(self.store.custom())) if entry[0] == choice)
                 session.editing = True
                 session.page = 0
                 await self.prompt(message, session)
+        elif mode == "delete_staff":
+            if text == KEEP_RECORD:
+                await self.review(message, session)
+            elif text == CONFIRM_DELETE and session.key is not None:
+                removed = self.store.delete(session.key)
+                session.key = None
+                session.page = 0
+                await message.answer("Yozuv o‘chirildi." if removed else "Yozuv topilmadi.")
+                await self.list_records(message, session)
         elif mode == "list":
             if choice is not None:
                 row = next((record for key, record in self.store.records() if key == choice), None)
