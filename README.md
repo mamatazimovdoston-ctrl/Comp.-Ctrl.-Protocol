@@ -131,7 +131,12 @@ mavjud bo‘lsa, bo‘lim adminning asosiy menyusida ko‘rinadi.
 qatorlarni kiritadi. Band yozuv uchun F.I.O. va tug‘ilgan sana, vakant yozuv uchun hudud,
 sud, ixtisoslik, lavozim va stavka takrorni aniqlashga ishlatiladi.
 **Excel eksport** yuborilgan namunaning varaq ko‘rinishi, formulalari va
-himoyasini saqlaydi. **РЎЙХАТ** varag‘ini Excelda tahrirlash mumkin. Formulali
-hisobotlar avtomatik yangilanadi. Botda **Xodimlar ro‘yxati** orqali yozuvni
+himoyasini saqlaydi. Hisobotlardagi formulalar saqlanadi. Botda **Xodimlar ro‘yxati** orqali yozuvni
 tahrirlash yoki tasdiq bilan o‘chirish mumkin. Hisobotlar hudud, sud va ixtisoslik
 bo‘yicha filtrlanadi.
+
+**Menyu sozlamalari → Lavozim qo‘shish** eksport va importda taniladigan lavozim yaratadi.
+Lavozim kesimidagi hisobotlarda ishchi yoki vakant yozuvi bor lavozimlar ko‘rinadi.
+**Menyu sozlamalari → Excel ko‘rinishi** orqali varaq nomi va tartibi, qator va
+ustunlarning ko‘rinishi va o‘lchami saqlanadi. Chiqarilgan faylning varaqlari va
+tuzilishi Excelda tahrirdan himoyalangan. Asosiy ma’lumotlarni botda tahrirlang.

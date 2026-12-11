@@ -21,6 +21,8 @@ IMPORT = "Excel import"
 EXPORT = "Excel eksport"
 SETTINGS = "Menyu sozlamalari"
 NEW_FIELD = "Yangi menyu qo‘shish"
+NEW_POSITION = "Lavozim qo‘shish"
+EXCEL_LAYOUT = "Excel ko‘rinishi"
 SAVE = "Saqlash"
 DELETE_RECORD = "Xodim yozuvini o‘chirish"
 CONFIRM_DELETE = "Ha, yozuvni o‘chirish"
@@ -90,6 +92,7 @@ class StaffSession:
     review_key: str | None = None
     review_row: int = 0
     review_field: str = ""
+    layout_sheet: int = 0
     review_raw: dict = field(default_factory=dict)
     record: dict = field(default_factory=dict)
     key: int | None = None
@@ -252,7 +255,7 @@ class StaffMenu:
             index = 0
         file = await asyncio.to_thread(data.export_xlsx, records, self.store.custom(),
                                        index, session.filters if session else None, custom_key,
-                                       message.session.script, self.store.positions())
+                                       message.session.script, self.store.positions(), self.store.layout())
         name = convert("Hisobot" if session else "Xodimlar", message.session.script)
         await message.answer_document(BufferedInputFile(file, filename=name + ".xlsx"))
 
@@ -349,7 +352,31 @@ class StaffMenu:
         session.mode = "settings"
         await message.answer("Mavjud qo‘shimcha maydonlar\n" +
                              ("\n".join(item["label"] for item in self.store.custom())[:3000] or "Hozircha yo‘q."),
-                             reply_markup=keys([NEW_FIELD, MENU, BACK]))
+                             reply_markup=keys([NEW_FIELD, NEW_POSITION, EXCEL_LAYOUT, MENU, BACK]))
+
+    async def excel_layout(self, message, session):
+        session.mode = "layout_select"
+        names = ["Ro‘yxat", *[title for _, title, _ in data.REPORTS]]
+        layout = self.store.layout()
+        rows = [(layout.get(index, {}).get("name", title), index) for index, title in enumerate(names)]
+        await self.paged(message, session, "Excel varag‘ini tanlang.", rows, (SETTINGS,))
+
+    async def excel_layout_detail(self, message, session, prefix=""):
+        session.mode = "layout_edit"
+        index = session.layout_sheet
+        title = "Ro‘yxat" if index == 0 else data.REPORTS[index - 1][1]
+        settings = self.store.layout().get(index, {})
+        name = settings.get("name", title)
+        await message.answer(
+            f"{prefix}{name} · Excel ko‘rinishi\n\n"
+            "Buyruq va qiymatni yozing. Misollar\n"
+            "nom Yangi sarlavha\njoy 2\n"
+            "qator 7 yashir · qator 7 och · qator 7 24\n"
+            "ustun G yashir · ustun G och · ustun G 18\n"
+            "Varaqni yashirish yoki ochish: yashir / och\n"
+            "Standart sozlamalarga qaytish: tikla",
+            reply_markup=keys([EXCEL_LAYOUT, SETTINGS, MENU, BACK]),
+        )
 
     async def custom_input(self, message, session, text):
         key = session.mode
@@ -603,6 +630,24 @@ class StaffMenu:
                     session.filters.pop("court", None)
                 session.page = 0
                 await self.report_view(message, session)
+        elif mode in ("settings", "layout_select", "layout_edit") and text == SETTINGS:
+            await self.settings(message, session)
+        elif mode in ("settings", "layout_edit") and text == EXCEL_LAYOUT:
+            session.page = 0
+            await self.excel_layout(message, session)
+        elif mode == "layout_select" and choice is not None:
+            session.layout_sheet = choice
+            await self.excel_layout_detail(message, session)
+        elif mode == "layout_edit" and text:
+            self.store.edit_layout(session.layout_sheet, text)
+            await self.excel_layout_detail(message, session, "Saqlandi. Keyingi eksportda qo‘llanadi.\n")
+        elif mode == "settings" and text == NEW_POSITION:
+            session.mode = "position_add"
+            await message.answer("Yangi lavozimning to‘liq nomini yozing.", reply_markup=keys([MENU, BACK]))
+        elif mode == "position_add" and text:
+            self.store.add_position(text)
+            await message.answer("Lavozim tanlov ro‘yxatiga qo‘shildi.")
+            await self.settings(message, session)
         elif mode == "settings" and text == NEW_FIELD:
             session.custom_field = {"key": "custom_" + uuid4().hex, "report": False}
             session.mode = "custom_name"

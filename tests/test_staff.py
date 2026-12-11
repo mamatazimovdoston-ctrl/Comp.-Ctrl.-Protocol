@@ -211,7 +211,7 @@ def test_approved_position_is_available_for_import_export_and_reports(tmp_path):
     assert store.resolve_review("new-title", active | {"position": title})
     store = data.StaffStore(tmp_path / "staff.sqlite3")
     positions = store.positions()
-    assert positions == [title]
+    assert positions == ["АКТ Бош мутахассиси", title]
     assert title in data.options("position", {}, [], positions)
     second = active | {"position": title, "name": "Yangi Sinov"}
     workbook = data.export_xlsx([second], [], script="cyrillic", positions=positions)
@@ -265,7 +265,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     register = book.worksheets[0]
     assert register["E8"].value == "Tahrirlangan xodim"
     assert register["J9"].value is None
-    assert not register.protection.sheet
+    assert register.protection.sheet and book.security.lockStructure
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     assert all(set(tab.merged_cells.ranges) == set(original.merged_cells.ranges)
                for tab, original in zip(book, template))
@@ -306,3 +306,35 @@ def test_staff_menu_delete_requires_confirmation(tmp_path):
         assert data.vacant(store.records()[0][1])
 
     asyncio.run(run())
+
+
+def test_dynamic_positions_and_export_layout(tmp_path):
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    store.add_position("Katta mutaxassis")
+    assert "АКТ Бош мутахассиси" in store.positions()
+    store.edit_layout(1, "nom Shtat hisoboti")
+    store.edit_layout(1, "ustun B 24")
+    store.edit_layout(2, "qator 7 och")
+    store.edit_layout(3, "yashir")
+    active, vacancy = records()
+    new = active | {"position": "АКТ Бош мутахассиси", "specialty": "ВС Бўлим"}
+    only_vacant = vacancy | {"position": "Katta mutaxassis", "specialty": "ВС Бўлим"}
+    out = data.export_xlsx([new, only_vacant], [], script="cyrillic",
+                          positions=store.positions(), layout=store.layout())
+    book = load_workbook(BytesIO(out))
+    tab = book["Штат ҳисоботи"]
+    region = book["Вилоят бўлим ходим сони"]
+    assert tab.column_dimensions["B"].width == 24
+    assert book["Жинси"].sheet_state == "hidden"
+    assert tab.row_dimensions[7].hidden and not tab.row_dimensions[10].hidden
+    assert not region.row_dimensions[7].hidden
+    for sheet, row in [(tab, 10), (region, 7)]:
+        active_col = next(c for c in sheet[5] if c.value == "АКТ Бош мутахассиси")
+        vacant_col = next(c for c in sheet[5] if c.value == "Катта мутахассис")
+        assert "COUNTIFS" in sheet.cell(row, active_col.column + 3).value
+        assert "COUNTIFS" in sheet.cell(row, vacant_col.column + 3).value
+        assert not sheet.column_dimensions[active_col.column_letter].hidden
+        assert not sheet.column_dimensions[vacant_col.column_letter].hidden
+    vacancy_tab = book["Вакант (2)"]
+    assert vacancy_tab.row_dimensions[37].hidden
+    assert book.security.lockStructure and all(sheet.protection.sheet for sheet in book)

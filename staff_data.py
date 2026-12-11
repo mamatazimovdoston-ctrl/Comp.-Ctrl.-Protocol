@@ -16,7 +16,11 @@ from zipfile import ZipFile
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from copy import copy
+from secrets import token_urlsafe
+from openpyxl.utils.cell import column_index_from_string
+from staff_layout import apply_position_layout, column_widths, hide_column
 from openpyxl.workbook.defined_name import DefinedName
+from openpyxl.workbook.protection import WorkbookProtection
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
@@ -176,6 +180,8 @@ class StaffStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS staff_positions (key TEXT PRIMARY KEY, label TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS staff_layout (sheet INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS staff_reviews (key TEXT PRIMARY KEY, body TEXT NOT NULL, resolved TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS custom_fields (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
 
@@ -229,14 +235,82 @@ class StaffStore:
     def positions(self):
         """Return approved additions, including approvals made before this feature."""
         used = {norm(position) for position in CATALOG["position"]}
-        positions = []
+        positions = ["АКТ Бош мутахассиси"]
+        used.add(norm(positions[0]))
         with closing(self.connect()) as db:
+            for (label,) in db.execute("SELECT label FROM staff_positions ORDER BY rowid"):
+                if norm(label) not in used:
+                    positions.append(label)
+                    used.add(norm(label))
             for (body,) in db.execute("SELECT resolved FROM staff_reviews WHERE resolved IS NOT NULL ORDER BY rowid"):
                 position = json.loads(body).get("position")
                 if position and norm(position) not in used:
                     positions.append(position)
                     used.add(norm(position))
         return positions
+
+    def add_position(self, title):
+        title = " ".join(title.split())
+        if not norm(title) or len(title) > 100:
+            raise ValueError("Lavozim nomini 1–100 belgida yozing.")
+        if norm(title) in {norm(value) for value in (*CATALOG["position"], *self.positions())}:
+            raise ValueError("Bu lavozim ro‘yxatda bor.")
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO staff_positions VALUES (?,?)", (norm(title), title))
+
+    def layout(self):
+        with closing(self.connect()) as db:
+            return {key: json.loads(body) for key, body in db.execute("SELECT sheet, body FROM staff_layout")}
+
+    def edit_layout(self, sheet, command):
+        layout = self.layout()
+        entry = layout.get(sheet, {})
+        parts = command.strip().split(maxsplit=2)
+        if not parts:
+            raise ValueError("Buyruq kiriting.")
+        action = norm(parts[0])
+        if action == "nom" and len(parts) >= 2:
+            title = command.strip().split(maxsplit=1)[1].strip()
+            if not title or len(title) > 31 or re.search(r"[\[\]:*?/\\']", title):
+                raise ValueError("Varaq nomi 1–31 belgida bo‘lsin. Excelga mos belgilar ishlating.")
+            labels = ["РЎЙХАТ", *[name for name, _, _ in REPORTS], "база"]
+            if any(norm(title) == norm(layout.get(i, {}).get("name", name))
+                   for i, name in enumerate(labels) if i != sheet):
+                raise ValueError("Bu nomdagi varaq mavjud.")
+            entry["name"] = title
+        elif action == "joy" and len(parts) == 2 and parts[1].isdigit() and 1 <= int(parts[1]) <= 9:
+            entry["order"] = int(parts[1])
+        elif action in ("yashir", "och") and len(parts) == 1 and sheet != 0:
+            entry["hidden"] = action == "yashir"
+        elif action in ("qator", "ustun") and len(parts) == 3:
+            key = parts[1].upper()
+            if action == "qator":
+                valid = key.isascii() and key.isdigit() and 1 <= int(key) <= 5048
+            else:
+                key = convert(key, "latin").upper()
+                valid = bool(re.fullmatch("[A-Z]{1,3}", key)) and column_index_from_string(key) <= 512
+            if not valid:
+                raise ValueError("Qator yoki ustun manzili noto‘g‘ri.")
+            if action == "qator":
+                key = str(int(key))
+            value = norm(parts[2])
+            if value in ("yashir", "och"):
+                entry.setdefault(action, {})[key] = value
+            else:
+                try:
+                    size = float(parts[2].replace(",", "."))
+                except ValueError:
+                    size = 0
+                if not 1 <= size <= 200:
+                    raise ValueError("Yashir, och yoki 1–200 oralig‘idagi o‘lchamni yozing.")
+                entry.setdefault(action, {})[key] = size
+        elif action == "tikla" and len(parts) == 1:
+            entry = {}
+        else:
+            raise ValueError("Buyruq noto‘g‘ri. Ekrandagi misollardan foydalaning.")
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO staff_layout VALUES (?,?) ON CONFLICT(sheet) DO UPDATE SET body=excluded.body",
+                       (sheet, json.dumps(entry, ensure_ascii=False)))
 
     def queue_reviews(self, reviews):
         with closing(self.connect()) as db, db:
@@ -474,9 +548,21 @@ def put_value(sheet, row, column, value):
     return cell
 
 
-def localize_workbook(book, script):
+def localize_workbook(book, script, layout=None):
     # Keep named lookup identifiers stable so dependent dropdown formulas remain valid.
-    rename = {tab.title: convert(tab.title, script)[:31] for tab in book if tab.sheet_state == "visible"}
+    layout = layout or {}
+    rename = {tab.title: convert(layout.get(index, {}).get("name", tab.title), script)[:31]
+              for index, tab in enumerate(book) if tab.sheet_state == "visible"}
+    used = {tab.title.casefold() for tab in book if tab.sheet_state != "visible"}
+    for original, requested in rename.items():
+        title = requested
+        sequence = 2
+        while title.casefold() in used:
+            suffix = f" ({sequence})"
+            title = requested[:31-len(suffix)] + suffix
+            sequence += 1
+        rename[original] = title
+        used.add(title.casefold())
     references = re.compile(r"('([^']+)'|([\wЎўҚқҒғҲҳ]+))!")
     def rewrite(formula):
         return references.sub(lambda match: (
@@ -485,6 +571,7 @@ def localize_workbook(book, script):
             else match[0]), formula)
     for name in book.defined_names.values():
         name.attr_text = rewrite(name.attr_text)
+    renamed_tabs = [(tab, rename[tab.title]) for tab in book if tab.title in rename]
     for tab in book:
         for cell in tab._cells.values():
             if cell.data_type == "s" and isinstance(cell.value, str):
@@ -500,8 +587,10 @@ def localize_workbook(book, script):
                 validation.formula1 = rewrite(validation.formula1)
                 if validation.formula1.startswith('"'):
                     validation.formula1 = convert(validation.formula1, script)
-        if tab.title in rename:
-            tab.title = rename[tab.title]
+    for index, (tab, _) in enumerate(renamed_tabs):
+        tab.title = f"__staff_tmp_{index}__"
+    for tab, title in renamed_tabs:
+        tab.title = title
 
 
 def template_book(records, custom, report, filters, positions):
@@ -527,7 +616,12 @@ def template_book(records, custom, report, filters, positions):
         letter = get_column_letter(column)
         validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
 
-    extra_positions = list(dict.fromkeys(positions))
+    known = {norm(value) for value in CATALOG["position"]}
+    extra_positions = []
+    for value in [*positions, *(r.get("position") for r in records)]:
+        if value and norm(value) not in known:
+            extra_positions.append(value)
+            known.add(norm(value))
     for row, value in enumerate(extra_positions, 32):
         put_value(lookup, row, 7, value)
     book.defined_names["лавозим"].attr_text = f"'база'!$G$5:$G${31 + len(extra_positions)}"
@@ -566,28 +660,14 @@ def template_book(records, custom, report, filters, positions):
         key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
         if key in courts:
             court_cell.value = courts[key]
-    if extra_positions:
-        for name, first, last, total, start, end in (
-            ("Вакант", 7, 10, "C", "D", "AC"),
-            ("Вакант (2)", 7, 42, "D", "E", "AD"),
-        ):
-            tab = book[name]
-            for row in range(first, last + 1):
-                tab.cell(row, tab[end + str(row)].column + 1).value = f"=MAX(0,{total}{row}-SUM({start}{row}:{end}{row}))"
-        tab = book["Ходимлар сони"]
-        for row in range(7, 11):
-            for offset in range(4):
-                total = get_column_letter(3 + offset)
-                parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in range(7, 87, 4))
-                tab.cell(row, 87 + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
-
+    apply_position_layout(book, records, norm)
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active
     return book
 
 
-def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=()):
+def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
     else:
@@ -595,8 +675,41 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         book.active.title = "Hisobot"
         add_report(book.active, records, report, filters, custom_key, custom)
         book.active.protection.sheet = True
-    if script:
-        localize_workbook(book, script)
+    if script or (layout and custom_key is None):
+        localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
+    if custom_key is None and layout:
+        tabs = list(book.worksheets[:9])
+        for index, tab in enumerate(tabs):
+            config = layout.get(index, {})
+            if index and config.get("hidden"):
+                tab.sheet_state = "hidden"
+            for row, value in config.get("qator", {}).items():
+                dim = tab.row_dimensions[int(row)]
+                if isinstance(value, str):
+                    dim.hidden = value == "yashir"
+                else:
+                    dim.height = value
+            widths = column_widths(tab)
+            for col, value in config.get("ustun", {}).items():
+                idx = column_index_from_string(col)
+                hide_column(tab, idx, widths, value == "yashir" if isinstance(value, str)
+                            else tab.column_dimensions[col].hidden)
+                if not isinstance(value, str):
+                    tab.column_dimensions[col].width = value
+        active = book.active
+        for index, tab in enumerate(tabs):
+            position = layout.get(index, {}).get("order")
+            if position is not None:
+                book.move_sheet(tab, offset=position - 1 - book.index(tab))
+        book.active = active if active.sheet_state == "visible" else tabs[0]
+    password = token_urlsafe(12)
+    for tab in book:
+        tab.protection.sheet = True
+        if not tab.protection.password:
+            tab.protection.set_password(password)
+        tab.sheet_view.tabSelected = tab is book.active
+    book.security = WorkbookProtection(lockStructure=True)
+    book.security.set_workbook_password(password)
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()
