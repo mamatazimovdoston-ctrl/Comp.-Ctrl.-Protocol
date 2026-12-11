@@ -87,20 +87,23 @@ def fields(custom):
     return FIELDS + [(item["key"], item["label"], item["label"], item["type"]) for item in custom]
 
 
-def options(key, record, custom):
+def options(key, record, custom, positions=()):
     if key == "court":
         return list(dict.fromkeys(name for region, name in CATALOG["court_pairs"]
                                   if norm(region) == norm(record.get("region"))))
     if key in CATALOG:
-        return [str(x) for x in CATALOG[key]]
+        values = [str(x) for x in CATALOG[key]]
+        if key == "position":
+            values.extend(positions)
+        return values
     return next((item.get("choices", []) for item in custom if item["key"] == key), [])
 
 
-def clean_value(key, kind, raw, record, custom):
+def clean_value(key, kind, raw, record, custom, positions=()):
     if raw is None or str(raw).strip() == "":
         return None
     if kind == "choice":
-        entries = options(key, record, custom)
+        entries = options(key, record, custom, positions)
         given = str(raw).strip()
         if key == "rate":
             try:
@@ -218,13 +221,25 @@ class StaffStore:
             return [(key, json.loads(body), json.loads(resolved) if resolved else None)
                     for key, body, resolved in db.execute(query + " ORDER BY rowid")]
 
+    def positions(self):
+        """Return approved additions, including approvals made before this feature."""
+        used = {norm(position) for position in CATALOG["position"]}
+        positions = []
+        with closing(self.connect()) as db:
+            for (body,) in db.execute("SELECT resolved FROM staff_reviews WHERE resolved IS NOT NULL ORDER BY rowid"):
+                position = json.loads(body).get("position")
+                if position and norm(position) not in used:
+                    positions.append(position)
+                    used.add(norm(position))
+        return positions
+
     def queue_reviews(self, reviews):
         with closing(self.connect()) as db, db:
             db.executemany("INSERT OR IGNORE INTO staff_reviews(key,body) VALUES (?,?)",
                            ((key, json.dumps(body, ensure_ascii=False)) for key, body in reviews))
 
     def resolve_review(self, key, raw):
-        record, errors = parse_record(raw, self.custom(), allow_original=True)
+        record, errors = parse_record(raw, self.custom(), allow_original=True, positions=self.positions())
         if errors:
             raise ValueError("; ".join(errors.values()))
         with closing(self.connect()) as db, db:
@@ -250,11 +265,11 @@ class StaffStore:
 APPROVABLE_FIELDS = {"position", "kind", "gender", "nationality", "education", "rank", "agency", "attestation"}
 
 
-def parse_record(raw, custom, allow_original=False):
+def parse_record(raw, custom, allow_original=False, positions=()):
     record, errors = {}, {}
     for key, title, _, kind in fields(custom):
         try:
-            value = clean_value(key, kind, raw.get(key), record, custom)
+            value = clean_value(key, kind, raw.get(key), record, custom, positions)
         except ValueError as exc:
             original = str(raw.get(key) or "").strip()
             if allow_original and key in APPROVABLE_FIELDS and 0 < len(original) <= 300:
@@ -277,7 +292,7 @@ def parse_record(raw, custom, allow_original=False):
     return record, errors
 
 
-def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None, reviews=None, resolved=None):
+def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None, reviews=None, resolved=None, positions=()):
     with ZipFile(BytesIO(data)) as package:
         if sum(entry.file_size for entry in package.infolist()) > 64 * 1024 * 1024:
             raise ValueError("Excel ochilganda hajmi 64 MB dan oshmasligi kerak")
@@ -330,7 +345,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
             if resolved and review_key in resolved:
                 status = "Tasdiqlangan"
             else:
-                record, errors = parse_record(raw, custom)
+                record, errors = parse_record(raw, custom, positions=positions)
                 if errors:
                     error_count += 1
                     reason = "; ".join(errors.values())
@@ -409,7 +424,7 @@ def header_style(sheet, number):
     sheet.auto_filter.ref = f"A{number}:{get_column_letter(sheet.max_column)}{sheet.max_row}"
 
 
-def catalog_sheet(book, register, custom):
+def catalog_sheet(book, register, custom, positions):
     lookup = book.create_sheet("база")
     pairs = sorted(CATALOG["court_pairs"], key=lambda pair: pair[0])
     for index, (region, court) in enumerate(pairs, 1):
@@ -425,7 +440,9 @@ def catalog_sheet(book, register, custom):
     for index, (key, _, _, kind) in enumerate(fields(custom), 2):
         if key == "court" or kind != "choice":
             continue
-        choices = CATALOG.get(key) or options(key, {}, custom)
+        choices = options(key, {}, custom, positions)
+        if key == "rate":
+            choices = CATALOG["rate"]
         if not choices:
             continue
         for offset, value in enumerate(choices, 1):
@@ -444,7 +461,7 @@ def catalog_sheet(book, register, custom):
     lookup.sheet_state = "hidden"
 
 
-def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None):
+def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=()):
     book = Workbook()
     sheet = book.active
     on = today()
@@ -474,7 +491,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         for cell in sheet[6]:
             cell.alignment = Alignment(wrap_text=True, vertical="center")
         sheet.freeze_panes = "E8"
-        catalog_sheet(book, sheet, custom)
+        catalog_sheet(book, sheet, custom, positions)
     else:
         sheet.title = REPORTS[report][0] if custom_key is None else "Hisobot"
         add_report(sheet, records, report, filters, custom_key, custom)

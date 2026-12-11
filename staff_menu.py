@@ -162,7 +162,7 @@ class StaffMenu:
         note = f"\nHozirgi qiymat: {display(current)}" if current else ""
         session.mode = "field"
         if kind == "choice":
-            options = data.options(key, session.record, custom)
+            options = data.options(key, session.record, custom, self.store.positions())
             if key == "rate":
                 options = [v for v in options if v.startswith("Вакант") == session.is_vacant]
             await self.paged(message, session, f"{label}ni tanlang.{note}",
@@ -244,7 +244,7 @@ class StaffMenu:
             index = 0
         file = await asyncio.to_thread(data.export_xlsx, records, self.store.custom(),
                                        index, session.filters if session else None, custom_key,
-                                       message.session.script)
+                                       message.session.script, self.store.positions())
         name = convert("Hisobot" if session else "Xodimlar", message.session.script)
         await message.answer_document(BufferedInputFile(file, filename=name + ".xlsx"))
 
@@ -256,7 +256,7 @@ class StaffMenu:
 
     async def review_detail(self, message, session):
         session.mode = "import_review_detail"
-        _, errors = data.parse_record(session.review_raw, self.store.custom())
+        _, errors = data.parse_record(session.review_raw, self.store.custom(), positions=self.store.positions())
         raw = session.review_raw
         lines = [f"{session.review_row}-qator · {raw.get('name') or 'Vakant yozuv'}",
                  f"Sud: {raw.get('court', '—')} · Stavka: {raw.get('rate', '—')}"]
@@ -269,7 +269,7 @@ class StaffMenu:
 
     async def review_fields(self, message, session):
         session.mode = "import_review_fields"
-        _, errors = data.parse_record(session.review_raw, self.store.custom())
+        _, errors = data.parse_record(session.review_raw, self.store.custom(), positions=self.store.positions())
         fields = data.fields(self.store.custom())
         rows = [(f"{label} · {str(session.review_raw.get(key, '—'))[:40]}", key)
                 for key, label, _, _ in fields if key in errors]
@@ -281,10 +281,11 @@ class StaffMenu:
         session.mode = "import_review_value"
         key = session.review_field
         _, label, _, kind = next(entry for entry in data.fields(self.store.custom()) if entry[0] == key)
-        record, _ = data.parse_record(session.review_raw, self.store.custom(), allow_original=True)
+        record, _ = data.parse_record(session.review_raw, self.store.custom(), allow_original=True,
+                                      positions=self.store.positions())
         heading = f"{label} · yangi qiymatni yuboring."
         if kind == "choice":
-            choices = data.options(key, record, self.store.custom())
+            choices = data.options(key, record, self.store.custom(), self.store.positions())
             await self.paged(message, session, heading,
                              [(display(value), value) for value in choices], (NEEDS_REVIEW,))
         else:
@@ -306,7 +307,7 @@ class StaffMenu:
             resolved = {key: record for key, _, record in self.store.review_items() if record is not None}
             existing = [record for _, record in self.store.records()]
             rows, issues, invalid, unknown = await asyncio.to_thread(
-                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews, resolved)
+                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews, resolved, self.store.positions())
             self.store.queue_reviews(reviews)
         except ValueError as exc:
             await message.answer(str(exc))
@@ -469,7 +470,7 @@ class StaffMenu:
                 raise ValueError("Qiymatni kiriting yoki tugmadan tanlang")
             else:
                 value = data.clean_value(key, kind, choice if kind == "choice" else text,
-                                         session.record, self.store.custom())
+                                         session.record, self.store.custom(), self.store.positions())
             previous = session.record.get(key)
             if value is None:
                 session.record.pop(key, None)

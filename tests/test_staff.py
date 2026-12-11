@@ -201,3 +201,27 @@ def test_review_opens_next_row_from_localized_keyboard(tmp_path):
         assert len(store.records()) == 1
 
     asyncio.run(run())
+
+
+def test_approved_position_is_available_for_import_export_and_reports(tmp_path):
+    active, _ = records()
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    title = "Birinchi bo‘lim boshlig‘i"
+    store.queue_reviews([("new-title", {"row": 17, "raw": active | {"position": title}})])
+    assert store.resolve_review("new-title", active | {"position": title})
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    positions = store.positions()
+    assert positions == [title]
+    assert title in data.options("position", {}, [], positions)
+    second = active | {"position": title, "name": "Yangi Sinov"}
+    workbook = data.export_xlsx([second], [], script="cyrillic", positions=positions)
+    parsed, _, errors, _ = data.read_import(workbook, [], [], positions=positions)
+    assert errors == 0 and parsed[0]["position"] == title
+    book = load_workbook(BytesIO(workbook))
+    translated_title = convert(title, "cyrillic")
+    rule = next(rule for rule in book.active.data_validations.dataValidation if "F8" in rule)
+    source_name = book.defined_names[rule.formula1]
+    tab, address = next(source_name.destinations)
+    assert translated_title in {cell.value for row in book[tab][address] for cell in row}
+    report = book[data.REPORTS[0][0]]
+    assert any(row[2] == translated_title and row[-1] == 1 for row in report.iter_rows(values_only=True))
