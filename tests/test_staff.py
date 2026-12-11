@@ -239,7 +239,7 @@ def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
     criminal = vacant | {"court": court}
     filters = {"court": court, "specialty": specialty}
     entries = data.calculate([assigned, quarter, half, other, criminal], 7, filters, on=on)
-    assert [key[1] for key, _ in entries] == [data.SAMARKAND_INTERDISTRICT_NAME] * 2
+    assert [key[1] for key, _ in entries] == [court] * 2
     assert {key[-1]: total for key, total in entries} == {
         assigned["position"]: Decimal("0.75"), other["position"]: Decimal(0),
     }
@@ -247,5 +247,5 @@ def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
     assert data.calculate([criminal], 7, {"specialty": criminal["specialty"]}, on=on)[0][0][1] == court
     assert data.calculate([quarter], 7, filters, on=date(2025, 12, 31))[0][0][1] == court
     excel = load_workbook(BytesIO(data.export_xlsx([assigned, quarter, half], [], report=7, filters=filters)))
-    assert excel.active["B2"].value == data.SAMARKAND_INTERDISTRICT_NAME
+    assert excel.active["B2"].value == "Самарқанд т.с"
     assert excel.active["E2"].value == 0.75

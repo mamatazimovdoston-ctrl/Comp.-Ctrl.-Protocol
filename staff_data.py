@@ -424,8 +424,6 @@ def calculate(records, report, filters=None, on=None, custom_key=None):
         if custom_key is None and report == 1 and norm(record.get("specialty")) != norm("ВС Бўлим"):
             continue
         values = dict(record)
-        if target:
-            values["court"] = SAMARKAND_INTERDISTRICT_NAME
         if report == 5 and custom_key is None:
             values["age_group"] = "30 yoshgacha (30 ham kiradi)" if age(record, on) <= 30 else "31 yoshdan boshlab"
         weight = Decimal(re.search(r"\((.*?)\)", record["rate"])[1].replace(",", ".")) if vacant(record) else 1
@@ -434,7 +432,7 @@ def calculate(records, report, filters=None, on=None, custom_key=None):
                              "specialty": SAMARKAND_ECONOMIC_SPECIALTY}
     if show_interdistrict and all(interdistrict_filters.get(key) == value for key, value in (filters or {}).items()):
         for position in interdistrict_positions or {"—"}:
-            counts.setdefault((SAMARKAND_REGION, SAMARKAND_INTERDISTRICT_NAME,
+            counts.setdefault((SAMARKAND_REGION, SAMARKAND_ECONOMIC_COURT,
                                SAMARKAND_ECONOMIC_SPECIALTY, position), Decimal(0))
     return sorted(counts.items())
 
