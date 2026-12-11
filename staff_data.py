@@ -107,7 +107,8 @@ def clean_value(key, kind, raw, record, custom):
                             and Decimal(value) == Decimal(given.replace(",", ".")))
             except (InvalidOperation, StopIteration):
                 pass
-        value = next((item for item in entries if norm(item) == norm(given)), None)
+        value = next((item for item in entries if any(norm(convert(item, script)) == norm(given)
+                     for script in ("latin", "cyrillic", "new_latin"))), None)
         if value is None:
             raise ValueError("ro‘yxatdagi qiymatdan foydalaning")
         return value
@@ -150,9 +151,18 @@ def validate(record, custom):
 
 
 def identity(record):
-    if vacant(record):
-        return ("vacant", *(record.get(key) for key in ("region", "court", "specialty", "position", "rate")))
-    return ("staff", norm(record.get("name")), record.get("birth"))
+    return tuple(sorted((key, norm(value) if key == "name" else value) for key, value in record.items()))
+
+
+def missing_rows(rows, existing):
+    available = Counter(identity(record) for record in existing)
+    for record in rows:
+        key = identity(record)
+        if available[key]:
+            available[key] -= 1
+            yield record, False
+        else:
+            yield record, True
 
 
 class StaffStore:
@@ -188,15 +198,13 @@ class StaffStore:
         custom = self.custom()
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            seen = {identity(json.loads(body)) for (body,) in db.execute("SELECT body FROM records")}
+            existing = (json.loads(body) for (body,) in db.execute("SELECT body FROM records"))
             count = 0
-            for record in rows:
-                validate(record, custom)
-                signature = identity(record)
-                if signature in seen:
+            for record, missing in missing_rows(rows, existing):
+                if not missing:
                     continue
+                validate(record, custom)
                 db.execute("INSERT INTO records(body) VALUES (?)", (json.dumps(record, ensure_ascii=False),))
-                seen.add(signature)
                 count += 1
         return count
 
@@ -210,7 +218,7 @@ class StaffStore:
                        (field["key"], json.dumps(field, ensure_ascii=False)))
 
 
-def read_import(data, custom, existing):
+def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None):
     with ZipFile(BytesIO(data)) as package:
         if sum(entry.file_size for entry in package.infolist()) > 64 * 1024 * 1024:
             raise ValueError("Excel ochilganda hajmi 64 MB dan oshmasligi kerak")
@@ -219,6 +227,8 @@ def read_import(data, custom, existing):
     for key, title, original, _ in fields(custom):
         for label in (title, original, *ALIASES.get(key, ())):
             lookup[norm(label)] = key
+            for script in ("latin", "cyrillic", "new_latin"):
+                lookup.setdefault(norm(convert(label, script)), key)
     try:
         candidates = [s for s in workbook if norm(s.title) in {"royxat", "list", "spisok", "xodimlar"}]
         best = None
@@ -244,7 +254,7 @@ def read_import(data, custom, existing):
         sheet, header, mapped, unknown = best
         rows, issues = [], []
         error_count = 0
-        seen = {identity(record) for record in existing}
+        available = Counter(identity(record) for record in existing)
         for number, row in enumerate(sheet.iter_rows(min_row=header + 1, max_col=max(mapped.values()) + 1, values_only=True), header + 1):
             present = [(index, row[index]) for index in mapped.values() if row[index] not in ("", None)]
             if not present or all(str(value).strip() == "-" for _, value in present):
@@ -263,15 +273,34 @@ def read_import(data, custom, existing):
                         if value is not None:
                             record[key] = value
                 validate(record, custom)
+                if valid_rows is not None:
+                    valid_rows.append(record)
                 signature = identity(record)
-                if signature in seen:
-                    raise ValueError("Ehtimoliy takror")
-                seen.add(signature)
-                rows.append(record)
+                if available[signature]:
+                    available[signature] -= 1
+                    status = "Botda mavjud"
+                else:
+                    rows.append(record)
+                    status = "Importga tayyor"
             except ValueError as exc:
                 error_count += 1
+                status = f"Qabul qilinmadi: {exc}"
                 if len(issues) < 12:
                     issues.append(f"{number}-qator · {exc}")
+            if audit is not None:
+                def source(key):
+                    return str(row[mapped[key]] or "")[:300] if key in mapped else ""
+                audit.append((number, source("name"), source("court"), source("position"), source("rate"), status))
+        if totals is not None:
+            for index, ((sheet_name, _, _), address) in enumerate(zip(
+                    REPORTS, ("C12", "C9", "C10", "C10", "C10", "C10", "C11", "D43"))):
+                if sheet_name in workbook.sheetnames:
+                    report_sheet = workbook[sheet_name]
+                    heading = norm(report_sheet["C3"].value if index < 7 else report_sheet["D3"].value)
+                    expected = norm("Ишлаётган ходимлар сони" if index < 6 else "Вакант жойлар")
+                    cached = report_sheet[address].value
+                    if heading == expected and isinstance(cached, (int, float)) and not isinstance(cached, bool):
+                        totals[index] = cached
         return rows, issues, error_count, unknown[:10]
     finally:
         workbook.close()
@@ -354,7 +383,7 @@ def catalog_sheet(book, register, custom):
     lookup.sheet_state = "hidden"
 
 
-def export_xlsx(records, custom, report=None, filters=None, custom_key=None):
+def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None):
     book = Workbook()
     sheet = book.active
     on = today()
@@ -388,6 +417,38 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None):
     else:
         sheet.title = REPORTS[report][0] if custom_key is None else "Hisobot"
         add_report(sheet, records, report, filters, custom_key, custom)
+    if script:
+        for tab in book:
+            if tab.sheet_state != "hidden":
+                tab.title = convert(tab.title, script)[:31]
+            for row in tab.iter_rows():
+                for cell in row:
+                    if cell.data_type == "s" and isinstance(cell.value, str):
+                        cell.value = convert(cell.value, script)
+                        cell.data_type = "s"
+    stream = BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def import_audit_xlsx(audit, script, summaries=()):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = convert("Import tekshiruvi", script)
+    append_literal(sheet, [convert(label, script) for label in
+                           ("Excel qatori", "Xodim F.I.O.", "Sud", "Lavozim", "Stavka", "Holat")])
+    for number, *values in audit:
+        append_literal(sheet, [number, *[convert(value, script) for value in values]])
+    header_style(sheet, 1)
+    sheet.column_dimensions["F"].width = 60
+    summary = book.create_sheet(convert("Hisobotlar solishtiruvi", script), 0)
+    append_literal(summary, [convert(title, script) for title in
+                             ("Hisobot", "Excelda", "Botda", "Importdan keyin", "Excel bilan farq")])
+    for index, excel, current, projected in summaries:
+        diff = None if excel is None else round(float(excel) - float(projected), 8)
+        append_literal(summary, [convert(REPORTS[index][1], script), excel, float(current), float(projected), diff])
+    header_style(summary, 1)
+    book.active = 0
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()

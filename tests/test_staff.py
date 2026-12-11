@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from openpyxl import Workbook, load_workbook
 
 import staff_data as data
-from staff_menu import NEW, SAVE, StaffMenu
+from staff_menu import NEW, SAVE, SCRIPT_CHOICES, LocalizedMessage, StaffMenu
+from transliteration import convert
 
 
 def records():
@@ -27,7 +28,7 @@ def test_persistence_and_export_import(tmp_path):
                  choices=["Smenali", "To‘liq"], report=True)
     staff.add_field(field)
     active[field["key"]] = "Smenali"
-    assert staff.import_rows([active, vacant, active]) == 2
+    assert staff.import_rows([active, vacant]) == 2
     staff = data.StaffStore(tmp_path / "staff.sqlite3")
     assert len(staff.records()) == 2
     workbook = data.export_xlsx([value for _, value in staff.records()], staff.custom())
@@ -67,9 +68,10 @@ def test_import_aliases_bad_rows_and_literal_text():
     sheet.append(values)
     stream = BytesIO()
     book.save(stream)
-    rows, errors, count, unknown = data.read_import(stream.getvalue(), [], [])
-    assert len(rows) == 1 and count == 2
-    assert "takror" in errors[0] and "sanani" in errors[1]
+    audit = []
+    rows, errors, count, unknown = data.read_import(stream.getvalue(), [], [], audit)
+    assert len(rows) == 2 and count == 1
+    assert "sanani" in errors[0] and "Qabul qilinmadi" in audit[-1][-1]
     assert unknown == ["Boshqa ustun"]
     safe = data.export_xlsx([active | {"name": "=1+2"}], [])
     output = load_workbook(BytesIO(safe))
@@ -87,7 +89,10 @@ def test_bot_staff_entry_edit_save(tmp_path):
 
         message = SimpleNamespace(answer=answer, from_user=SimpleNamespace(id=9), text="")
         await menu.open(message, 9)
-        message.text = NEW
+        message.text = next(label for label, script in SCRIPT_CHOICES.items() if script == "cyrillic")
+        await menu.handle(message, 9)
+        assert sent[-1][0] == convert("Xodimlar boshqaruvi", "cyrillic")
+        message.text = convert(NEW, "cyrillic")
         await menu.handle(message, 9)
         session = menu.sessions[9]
         # Select the workbook's Samarqand region via the same paged keyboard as Telegram.
@@ -97,10 +102,36 @@ def test_bot_staff_entry_edit_save(tmp_path):
         assert session.record["region"] == "Самарқанд"
         assert set(session.choices.values()) <= set(data.options("court", session.record, []))
         session.record, _ = records()
-        await menu.review(message, session)
-        message.text = SAVE
+        await menu.review(LocalizedMessage(message, session), session)
+        message.text = convert(SAVE, "cyrillic")
         await menu.handle(message, 9)
         assert staff.records()[0][1]["name"] == "Sinov Xodim"
-        assert sent[-1][0] == "Xodimlar boshqaruvi"
+        assert sent[-1][0] == convert("Xodimlar boshqaruvi", "cyrillic")
 
     asyncio.run(run())
+
+
+def test_reimport_recovers_identical_vacancies_without_adding_rows_twice(tmp_path):
+    active, vacant = records()
+    staff = data.StaffStore(tmp_path / "staff.sqlite3")
+    staff.import_rows([active, vacant])
+    source = data.export_xlsx([active, active, vacant, vacant], [])
+    audit, valid = [], []
+    pending, issues, invalid, _ = data.read_import(source, [], [active, vacant], audit, valid)
+    assert len(pending) == 2 and not issues and not invalid
+    assert [item[-1] for item in audit] == ["Botda mavjud", "Importga tayyor"] * 2
+    assert staff.import_rows(valid) == 2
+    assert staff.import_rows(valid) == 0
+    assert sum(value for _, value in data.calculate([r for _, r in staff.records()], 6)) == Decimal("0.50")
+
+
+def test_export_script_preserves_numbers_and_allows_reimport():
+    active, _ = records()
+    for script in ("latin", "cyrillic", "new_latin"):
+        output = data.export_xlsx([active], [], script=script)
+        book = load_workbook(BytesIO(output))
+        assert book.sheetnames[0] == convert("РЎЙХАТ", script)
+        assert book.active["T8"].value == active["phones"]
+        assert book.active["J8"].value == 1
+        rows, _, errors, _ = data.read_import(output, [], [])
+        assert len(rows) == 1 and errors == 0

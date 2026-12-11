@@ -7,6 +7,7 @@ from uuid import uuid4
 from aiogram.types import BufferedInputFile, KeyboardButton, ReplyKeyboardMarkup
 
 import staff_data as data
+from transliteration import convert, SCRIPTS
 
 ENTRY = "👥 Xodimlar boshqaruvi"
 BACK = "Botning asosiy menyusi"
@@ -28,6 +29,33 @@ REPORT_EXPORT = "Hisobotni Excelga chiqarish"
 ALL = "Barchasi"
 FIELD_TYPES = {"Tanlash": "choice", "Matn": "text", "Sana": "date", "Son": "number"}
 PAGE_SIZE = 10
+SCRIPT_CHOICES = {"Кирилл ёзуви": "cyrillic", SCRIPTS["latin"]: "latin", SCRIPTS["new_latin"]: "new_latin"}
+CHANGE_SCRIPT = "Yozuvni o‘zgartirish"
+AUDIT_EXPORT = "Import tekshiruvini Excelga yuklash"
+
+
+class LocalizedMessage:
+    def __init__(self, original, session):
+        self.original = original
+        self.session = session
+        self.text = session.button_labels.get(original.text, original.text)
+
+    def __getattr__(self, name):
+        return getattr(self.original, name)
+
+    async def answer(self, text, **kwargs):
+        script = self.session.script
+        keyboard = kwargs.get("reply_markup")
+        if isinstance(keyboard, ReplyKeyboardMarkup):
+            mapping = {}
+            for row in keyboard.keyboard:
+                for button in row:
+                    label = convert(button.text, script)
+                    mapping[label] = button.text
+                    button.text = label
+            self.session.button_labels = mapping
+        return await self.original.answer(convert(text, script), **kwargs)
+
 
 
 def keys(labels):
@@ -41,7 +69,11 @@ def display(value):
 
 @dataclass
 class StaffSession:
-    mode: str = "menu"
+    mode: str = "script"
+    script: str = "latin"
+    button_labels: dict = field(default_factory=dict)
+    audit: list = field(default_factory=list)
+    audit_summaries: list = field(default_factory=list)
     record: dict = field(default_factory=dict)
     key: int | None = None
     pending: list | None = None
@@ -63,8 +95,19 @@ class StaffMenu:
 
     async def open(self, message, uid):
         self.sessions[uid] = StaffSession()
-        await message.answer("Xodimlar boshqaruvi", reply_markup=keys(
-            [LIST, NEW, VACANT, REPORTS, IMPORT, EXPORT, SETTINGS, BACK]))
+        await message.answer("Yozuv turini tanlang.", reply_markup=keys([*SCRIPT_CHOICES, BACK]))
+
+    def canonical_text(self, uid, text):
+        session = self.sessions.get(uid)
+        return session.button_labels.get(text, text) if session else text
+
+    async def main(self, message, uid, script):
+        session = StaffSession(mode="menu", script=script)
+        self.sessions[uid] = session
+        if isinstance(message, LocalizedMessage):
+            message = message.original
+        await LocalizedMessage(message, session).answer("Xodimlar boshqaruvi", reply_markup=keys(
+            [LIST, NEW, VACANT, REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
 
     async def paged(self, message, session, heading, rows, extras=()):
         session.items = rows
@@ -186,8 +229,10 @@ class StaffMenu:
         if custom_key:
             index = 0
         file = await asyncio.to_thread(data.export_xlsx, records, self.store.custom(),
-                                       index, session.filters if session else None, custom_key)
-        await message.answer_document(BufferedInputFile(file, filename="Hisobot.xlsx" if session else "Xodimlar.xlsx"))
+                                       index, session.filters if session else None, custom_key,
+                                       message.session.script)
+        name = convert("Hisobot" if session else "Xodimlar", message.session.script)
+        await message.answer_document(BufferedInputFile(file, filename=name + ".xlsx"))
 
     async def upload(self, message, session):
         doc = message.document
@@ -200,23 +245,37 @@ class StaffMenu:
         buffer = BytesIO()
         await message.bot.download(doc, destination=buffer)
         try:
+            audit, valid, excel = [], [], {}
+            existing = [record for _, record in self.store.records()]
             rows, issues, invalid, unknown = await asyncio.to_thread(
-                data.read_import, buffer.getvalue(), self.store.custom(),
-                [record for _, record in self.store.records()])
+                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel)
         except ValueError as exc:
             await message.answer(str(exc))
             return
         except Exception:
             await message.answer("Excel faylini o‘qib bo‘lmadi.")
             return
-        session.pending = rows
-        information = f"Importga tayyor: {len(rows)}\nTekshirish kerak: {invalid}"
+        session.pending = valid if rows else None
+        session.audit = audit
+        projected = existing + rows
+        session.audit_summaries = [
+            (index, excel.get(index), sum(count for _, count in data.calculate(existing, index)),
+             sum(count for _, count in data.calculate(projected, index)))
+            for index in range(len(data.REPORTS))
+        ]
+        unchanged = len(valid) - len(rows)
+        information = f"Importga tayyor: {len(rows)}\nBotda mavjud: {unchanged}\nQabul qilinmadi: {invalid}"
+        for index in (0, 6):
+            _, cached, current, after = session.audit_summaries[index]
+            label = data.REPORTS[index][1]
+            source = f"Excel {cached} · " if cached is not None else ""
+            information += f"\n{label}: {source}bot {current} → importdan keyin {after}"
         if unknown:
             information += "\nMoslanmagan ustunlar: " + ", ".join(unknown)
         if issues:
             information += "\n\n" + "\n".join(issues)
         await message.answer(information[:3500], reply_markup=keys(
-            [*([IMPORT_SAVE] if rows else []), IMPORT, MENU, BACK]))
+            [*([IMPORT_SAVE] if rows else []), AUDIT_EXPORT, IMPORT, MENU, BACK]))
 
     async def settings(self, message, session):
         session.mode = "settings"
@@ -281,9 +340,18 @@ class StaffMenu:
 
     async def handle(self, message, uid):
         session = self.sessions[uid]
+        if session.mode == "script":
+            script = SCRIPT_CHOICES.get(message.text)
+            if script:
+                await self.main(message, uid, script)
+            return
+        message = LocalizedMessage(message, session)
         text = message.text or ""
         if text == MENU:
-            await self.open(message, uid)
+            await self.main(message, uid, session.script)
+            return
+        if text == CHANGE_SCRIPT:
+            await self.open(message.original, uid)
             return
         try:
             await self.action(message, session, text)
@@ -352,7 +420,7 @@ class StaffMenu:
             if text == SAVE:
                 self.store.save(session.record, session.key)
                 await message.answer("Yozuv saqlandi.")
-                await self.open(message, message.from_user.id)
+                await self.main(message, message.from_user.id, session.script)
             elif choice is not None:
                 session.index = next(i for i, entry in enumerate(data.fields(self.store.custom())) if entry[0] == choice)
                 session.editing = True
@@ -375,9 +443,15 @@ class StaffMenu:
                 count = self.store.import_rows(session.pending)
                 session.pending = None
                 await message.answer(f"{count} ta yozuv import qilindi.")
-                await self.open(message, message.from_user.id)
+                await self.main(message, message.from_user.id, session.script)
+            elif text == AUDIT_EXPORT and session.audit:
+                payload = await asyncio.to_thread(data.import_audit_xlsx, session.audit, session.script, session.audit_summaries)
+                name = convert("Import tekshiruvi", session.script) + ".xlsx"
+                await message.answer_document(BufferedInputFile(payload, filename=name))
             elif text == IMPORT:
                 session.pending = None
+                session.audit.clear()
+                session.audit_summaries.clear()
                 await message.answer("To‘ldirilgan .xlsx faylni yuboring.")
             else:
                 await self.upload(message, session)

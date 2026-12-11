@@ -162,9 +162,10 @@ async def handle(m):
             await staff_menu.open(m, uid)
             return
         if uid in staff_menu.sessions:
-            if text in {STAFF_BACK, "/start", ENTRY, NEW, SAMPLE, HELP, "/help", "/cancel", CANCEL}:
+            staff_text = staff_menu.canonical_text(uid, text)
+            if staff_text in {STAFF_BACK, "/start", ENTRY, NEW, SAMPLE, HELP, "/help", "/cancel", CANCEL}:
                 staff_menu.sessions.pop(uid, None)
-                if text == STAFF_BACK:
+                if staff_text == STAFF_BACK:
                     await m.answer("Kerakli amalni tanlang.", reply_markup=main_menu())
                     return
             elif uid in ALLOWED_USER_IDS:
