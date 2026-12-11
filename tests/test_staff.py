@@ -165,3 +165,39 @@ def test_review_resolves_three_unlisted_values_and_does_not_reopen(tmp_path):
     assert sum(count for _, count in data.calculate([r for _, r in staff.records()], 0)) == 370
     assert [r["rate"] for _, r in staff.records()[-3:]] == ["0.25", "0.5", "1"]
     assert data.read_import(source, [], [], resolved={key: record for key, _, record in staff.review_items()})[:3] == ([], [], 0)
+
+
+def test_review_opens_next_row_from_localized_keyboard(tmp_path):
+    from staff_menu import NEEDS_REVIEW, REVIEW_ACCEPT
+
+    async def run():
+        store = data.StaffStore(tmp_path / "staff.sqlite3")
+        active, _ = records()
+        store.queue_reviews([
+            ("first", {"row": 17, "raw": active | {"position": "Yangi lavozim"}}),
+            ("next", {"row": 18, "raw": active | {"name": "Синов\u200e Ходим", "position": "Yangi lavozim"}}),
+        ])
+        sent = []
+
+        async def answer(text, **kwargs):
+            sent.append((text, kwargs))
+
+        message = SimpleNamespace(answer=answer, from_user=SimpleNamespace(id=9), text="")
+        menu = StaffMenu(store)
+        await menu.main(message, 9, "cyrillic")
+
+        async def press(label):
+            message.text = label
+            await menu.handle(message, 9)
+
+        await press(convert(NEEDS_REVIEW, "cyrillic"))
+        await press(sent[-1][1]["reply_markup"].keyboard[0][0].text)
+        await press(convert(REVIEW_ACCEPT, "cyrillic"))
+        assert len(store.review_items(pending_only=True)) == 1
+        next_button = sent[-1][1]["reply_markup"].keyboard[0][0].text
+        await press(next_button + "\u200e ")
+        assert menu.sessions[9].review_row == 18
+        assert "18-қатор" in sent[-1][0]
+        assert len(store.records()) == 1
+
+    asyncio.run(run())

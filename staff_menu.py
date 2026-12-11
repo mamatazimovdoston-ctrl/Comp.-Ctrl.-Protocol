@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass, field
 from io import BytesIO
 from uuid import uuid4
+import unicodedata
 
 from aiogram.types import BufferedInputFile, KeyboardButton, ReplyKeyboardMarkup
 
@@ -37,11 +38,17 @@ REVIEW_EDIT = "Qiymatni tuzatish"
 AUDIT_EXPORT = "Import tekshiruvini Excelga yuklash"
 
 
+def button_key(text):
+    normalized = unicodedata.normalize("NFC", text or "")
+    visible = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    return " ".join(visible.split())
+
+
 class LocalizedMessage:
     def __init__(self, original, session):
         self.original = original
         self.session = session
-        self.text = session.button_labels.get(original.text, original.text)
+        self.text = session.button_labels.get(button_key(original.text), original.text)
 
     def __getattr__(self, name):
         return getattr(self.original, name)
@@ -54,7 +61,7 @@ class LocalizedMessage:
             for row in keyboard.keyboard:
                 for button in row:
                     label = convert(button.text, script)
-                    mapping[label] = button.text
+                    mapping[button_key(label)] = button.text
                     button.text = label
             self.session.button_labels = mapping
         return await self.original.answer(convert(text, script), **kwargs)
@@ -106,7 +113,7 @@ class StaffMenu:
 
     def canonical_text(self, uid, text):
         session = self.sessions.get(uid)
-        return session.button_labels.get(text, text) if session else text
+        return session.button_labels.get(button_key(text), text) if session else text
 
     async def main(self, message, uid, script):
         session = StaffSession(mode="menu", script=script)
@@ -243,7 +250,7 @@ class StaffMenu:
 
     async def review_queue(self, message, session):
         session.mode = "import_review_list"
-        rows = [(f"{body['row']}-qator · {body['raw'].get('name') or body['raw'].get('position') or 'Yozuv'}", key)
+        rows = [(f"{body['row']}-qator", key)
                 for key, body, _ in self.store.review_items(pending_only=True)]
         await self.paged(message, session, f"Tekshirish kerak · {len(rows)} ta yozuv", rows)
 
@@ -500,7 +507,10 @@ class StaffMenu:
             elif text:
                 session.page = 0
                 await self.list_records(message, session, text)
-        elif mode == "import_review_list" and choice is not None:
+        elif mode == "import_review_list":
+            if choice is None:
+                await self.review_queue(message, session)
+                return
             body = next((body for key, body, _ in self.store.review_items(pending_only=True)
                          if key == choice), None)
             if body is None:
