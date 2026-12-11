@@ -31,6 +31,9 @@ FIELD_TYPES = {"Tanlash": "choice", "Matn": "text", "Sana": "date", "Son": "numb
 PAGE_SIZE = 10
 SCRIPT_CHOICES = {"Кирилл ёзуви": "cyrillic", SCRIPTS["latin"]: "latin", SCRIPTS["new_latin"]: "new_latin"}
 CHANGE_SCRIPT = "Yozuvni o‘zgartirish"
+NEEDS_REVIEW = "Tekshirish kerak"
+REVIEW_ACCEPT = "✅ To‘g‘ri, tasdiqlash"
+REVIEW_EDIT = "Qiymatni tuzatish"
 AUDIT_EXPORT = "Import tekshiruvini Excelga yuklash"
 
 
@@ -74,6 +77,10 @@ class StaffSession:
     button_labels: dict = field(default_factory=dict)
     audit: list = field(default_factory=list)
     audit_summaries: list = field(default_factory=list)
+    review_key: str | None = None
+    review_row: int = 0
+    review_field: str = ""
+    review_raw: dict = field(default_factory=dict)
     record: dict = field(default_factory=dict)
     key: int | None = None
     pending: list | None = None
@@ -107,7 +114,7 @@ class StaffMenu:
         if isinstance(message, LocalizedMessage):
             message = message.original
         await LocalizedMessage(message, session).answer("Xodimlar boshqaruvi", reply_markup=keys(
-            [LIST, NEW, VACANT, REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
+            [LIST, NEW, VACANT, NEEDS_REVIEW, REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
 
     async def paged(self, message, session, heading, rows, extras=()):
         session.items = rows
@@ -234,6 +241,49 @@ class StaffMenu:
         name = convert("Hisobot" if session else "Xodimlar", message.session.script)
         await message.answer_document(BufferedInputFile(file, filename=name + ".xlsx"))
 
+    async def review_queue(self, message, session):
+        session.mode = "import_review_list"
+        rows = [(f"{body['row']}-qator · {body['raw'].get('name') or body['raw'].get('position') or 'Yozuv'}", key)
+                for key, body, _ in self.store.review_items(pending_only=True)]
+        await self.paged(message, session, f"Tekshirish kerak · {len(rows)} ta yozuv", rows)
+
+    async def review_detail(self, message, session):
+        session.mode = "import_review_detail"
+        _, errors = data.parse_record(session.review_raw, self.store.custom())
+        raw = session.review_raw
+        lines = [f"{session.review_row}-qator · {raw.get('name') or 'Vakant yozuv'}",
+                 f"Sud: {raw.get('court', '—')} · Stavka: {raw.get('rate', '—')}"]
+        for key, error in errors.items():
+            lines.append(f"{error} · Excel qiymati: {str(raw.get(key, '—'))[:100]}")
+        if not errors:
+            lines.append("Qiymatlar tekshirildi. Saqlash uchun tasdiqlang.")
+        await message.answer("\n".join(lines)[:3900],
+                             reply_markup=keys([REVIEW_ACCEPT, REVIEW_EDIT, NEEDS_REVIEW, MENU, BACK]))
+
+    async def review_fields(self, message, session):
+        session.mode = "import_review_fields"
+        _, errors = data.parse_record(session.review_raw, self.store.custom())
+        fields = data.fields(self.store.custom())
+        rows = [(f"{label} · {str(session.review_raw.get(key, '—'))[:40]}", key)
+                for key, label, _, _ in fields if key in errors]
+        if not rows:
+            rows = [(label, key) for key, label, _, _ in fields]
+        await self.paged(message, session, "Tuzatiladigan maydonni tanlang.", rows, (NEEDS_REVIEW,))
+
+    async def review_value(self, message, session):
+        session.mode = "import_review_value"
+        key = session.review_field
+        _, label, _, kind = next(entry for entry in data.fields(self.store.custom()) if entry[0] == key)
+        record, _ = data.parse_record(session.review_raw, self.store.custom(), allow_original=True)
+        heading = f"{label} · yangi qiymatni yuboring."
+        if kind == "choice":
+            choices = data.options(key, record, self.store.custom())
+            await self.paged(message, session, heading,
+                             [(display(value), value) for value in choices], (NEEDS_REVIEW,))
+        else:
+            session.choices = {}
+            await message.answer(heading, reply_markup=keys([NEEDS_REVIEW, MENU, BACK]))
+
     async def upload(self, message, session):
         doc = message.document
         if not doc or not (doc.file_name or "").lower().endswith(".xlsx"):
@@ -245,10 +295,12 @@ class StaffMenu:
         buffer = BytesIO()
         await message.bot.download(doc, destination=buffer)
         try:
-            audit, valid, excel = [], [], {}
+            audit, valid, excel, reviews = [], [], {}, []
+            resolved = {key: record for key, _, record in self.store.review_items() if record is not None}
             existing = [record for _, record in self.store.records()]
             rows, issues, invalid, unknown = await asyncio.to_thread(
-                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel)
+                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews, resolved)
+            self.store.queue_reviews(reviews)
         except ValueError as exc:
             await message.answer(str(exc))
             return
@@ -264,7 +316,7 @@ class StaffMenu:
             for index in range(len(data.REPORTS))
         ]
         unchanged = len(valid) - len(rows)
-        information = f"Importga tayyor: {len(rows)}\nBotda mavjud: {unchanged}\nQabul qilinmadi: {invalid}"
+        information = f"Importga tayyor: {len(rows)}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
         for index in (0, 6):
             _, cached, current, after = session.audit_summaries[index]
             label = data.REPORTS[index][1]
@@ -275,7 +327,7 @@ class StaffMenu:
         if issues:
             information += "\n\n" + "\n".join(issues)
         await message.answer(information[:3500], reply_markup=keys(
-            [*([IMPORT_SAVE] if rows else []), AUDIT_EXPORT, IMPORT, MENU, BACK]))
+            [*([IMPORT_SAVE] if rows else []), AUDIT_EXPORT, *([NEEDS_REVIEW] if invalid else []), IMPORT, MENU, BACK]))
 
     async def settings(self, message, session):
         session.mode = "settings"
@@ -350,6 +402,10 @@ class StaffMenu:
         if text == MENU:
             await self.main(message, uid, session.script)
             return
+        if text == NEEDS_REVIEW:
+            session.page = 0
+            await self.review_queue(message, session)
+            return
         if text == CHANGE_SCRIPT:
             await self.open(message.original, uid)
             return
@@ -389,6 +445,12 @@ class StaffMenu:
                 await self.report_view(message, session)
             elif mode == "list":
                 await self.paged(message, session, "Xodimlar ro‘yxati", session.items)
+            elif mode == "import_review_list":
+                await self.review_queue(message, session)
+            elif mode == "import_review_fields":
+                await self.review_fields(message, session)
+            elif mode == "import_review_value":
+                await self.review_value(message, session)
             elif mode.startswith("filter_"):
                 await self.filter_options(message, session, mode[7:])
             return
@@ -438,6 +500,32 @@ class StaffMenu:
             elif text:
                 session.page = 0
                 await self.list_records(message, session, text)
+        elif mode == "import_review_list" and choice is not None:
+            body = next((body for key, body, _ in self.store.review_items(pending_only=True)
+                         if key == choice), None)
+            if body is None:
+                await self.review_queue(message, session)
+                return
+            session.review_key, session.review_row = choice, body["row"]
+            session.review_raw = body["raw"]
+            await self.review_detail(message, session)
+        elif mode == "import_review_detail":
+            if text == REVIEW_ACCEPT:
+                saved = self.store.resolve_review(session.review_key, session.review_raw)
+                await message.answer("Yozuv tasdiqlandi va hisobotga qo‘shildi." if saved
+                                     else "Bu yozuv allaqachon tekshirilgan.")
+                session.page = 0
+                await self.review_queue(message, session)
+            elif text == REVIEW_EDIT:
+                session.page = 0
+                await self.review_fields(message, session)
+        elif mode == "import_review_fields" and choice is not None:
+            session.review_field = choice
+            session.page = 0
+            await self.review_value(message, session)
+        elif mode == "import_review_value" and (choice is not None or text):
+            session.review_raw[session.review_field] = choice if choice is not None else text[:300]
+            await self.review_detail(message, session)
         elif mode == "import":
             if text == IMPORT_SAVE and session.pending is not None:
                 count = self.store.import_rows(session.pending)

@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -171,6 +172,7 @@ class StaffStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS staff_reviews (key TEXT PRIMARY KEY, body TEXT NOT NULL, resolved TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS custom_fields (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
 
     def connect(self):
@@ -208,6 +210,33 @@ class StaffStore:
                 count += 1
         return count
 
+    def review_items(self, pending_only=False):
+        query = "SELECT key, body, resolved FROM staff_reviews"
+        if pending_only:
+            query += " WHERE resolved IS NULL"
+        with closing(self.connect()) as db:
+            return [(key, json.loads(body), json.loads(resolved) if resolved else None)
+                    for key, body, resolved in db.execute(query + " ORDER BY rowid")]
+
+    def queue_reviews(self, reviews):
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR IGNORE INTO staff_reviews(key,body) VALUES (?,?)",
+                           ((key, json.dumps(body, ensure_ascii=False)) for key, body in reviews))
+
+    def resolve_review(self, key, raw):
+        record, errors = parse_record(raw, self.custom(), allow_original=True)
+        if errors:
+            raise ValueError("; ".join(errors.values()))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            body = json.dumps(record, ensure_ascii=False)
+            updated = db.execute("UPDATE staff_reviews SET resolved=? WHERE key=? AND resolved IS NULL",
+                                 (body, key)).rowcount
+            if not updated:
+                return False
+            db.execute("INSERT INTO records(body) VALUES (?)", (body,))
+            return True
+
     def add_field(self, field):
         known = {norm(label) for key, title, original, _ in fields(self.custom())
                  for label in (title, original, *ALIASES.get(key, ()))}
@@ -218,7 +247,37 @@ class StaffStore:
                        (field["key"], json.dumps(field, ensure_ascii=False)))
 
 
-def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None):
+APPROVABLE_FIELDS = {"position", "kind", "gender", "nationality", "education", "rank", "agency", "attestation"}
+
+
+def parse_record(raw, custom, allow_original=False):
+    record, errors = {}, {}
+    for key, title, _, kind in fields(custom):
+        try:
+            value = clean_value(key, kind, raw.get(key), record, custom)
+        except ValueError as exc:
+            original = str(raw.get(key) or "").strip()
+            if allow_original and key in APPROVABLE_FIELDS and 0 < len(original) <= 300:
+                value = original
+            else:
+                errors[key] = f"{title}: {exc}"
+                continue
+        if value is not None:
+            record[key] = value
+    required = CORE if vacant(record) else CORE | {"name", "birth", "kind"} | {
+        item["key"] for item in custom if item["required"]}
+    for key, title, _, _ in fields(custom):
+        if key in required and not record.get(key):
+            errors.setdefault(key, f"{title}: qiymat kiritilmagan")
+    if not errors:
+        try:
+            validate(record, custom)
+        except ValueError as exc:
+            errors["birth" if "Tug‘ilgan" in str(exc) else "court"] = str(exc)
+    return record, errors
+
+
+def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None, reviews=None, resolved=None):
     with ZipFile(BytesIO(data)) as package:
         if sum(entry.file_size for entry in package.infolist()) > 64 * 1024 * 1024:
             raise ValueError("Excel ochilganda hajmi 64 MB dan oshmasligi kerak")
@@ -255,42 +314,44 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
         rows, issues = [], []
         error_count = 0
         available = Counter(identity(record) for record in existing)
+        occurrences = Counter()
         for number, row in enumerate(sheet.iter_rows(min_row=header + 1, max_col=max(mapped.values()) + 1, values_only=True), header + 1):
             present = [(index, row[index]) for index in mapped.values() if row[index] not in ("", None)]
             if not present or all(str(value).strip() == "-" for _, value in present):
                 continue
-            # The sample has a numbered column guide immediately below the headers.
             if number == header + 1 and len(present) >= 5 and all(value == index for index, value in present):
                 continue
-            record = {}
-            try:
-                for key, title, _, kind in fields(custom):
-                    if key in mapped:
-                        try:
-                            value = clean_value(key, kind, row[mapped[key]], record, custom)
-                        except ValueError as exc:
-                            raise ValueError(f"{title}: {exc}") from exc
-                        if value is not None:
-                            record[key] = value
-                validate(record, custom)
-                if valid_rows is not None:
-                    valid_rows.append(record)
-                signature = identity(record)
-                if available[signature]:
-                    available[signature] -= 1
-                    status = "Botda mavjud"
+            raw = {key: (value.date().isoformat() if isinstance(value, datetime)
+                         else value.isoformat() if isinstance(value, date) else value)
+                   for key, index in mapped.items() if (value := row[index]) not in (None, "")}
+            digest = sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            occurrences[digest] += 1
+            review_key = f"{digest}:{occurrences[digest]}"
+            if resolved and review_key in resolved:
+                status = "Tasdiqlangan"
+            else:
+                record, errors = parse_record(raw, custom)
+                if errors:
+                    error_count += 1
+                    reason = "; ".join(errors.values())
+                    status = f"Qabul qilinmadi: {reason}"
+                    if len(issues) < 12:
+                        issues.append(f"{number}-qator · {reason}")
+                    if reviews is not None:
+                        reviews.append((review_key, {"row": number, "raw": raw, "errors": errors}))
                 else:
-                    rows.append(record)
-                    status = "Importga tayyor"
-            except ValueError as exc:
-                error_count += 1
-                status = f"Qabul qilinmadi: {exc}"
-                if len(issues) < 12:
-                    issues.append(f"{number}-qator · {exc}")
+                    if valid_rows is not None:
+                        valid_rows.append(record)
+                    signature = identity(record)
+                    if available[signature]:
+                        available[signature] -= 1
+                        status = "Botda mavjud"
+                    else:
+                        rows.append(record)
+                        status = "Importga tayyor"
             if audit is not None:
-                def source(key):
-                    return str(row[mapped[key]] or "")[:300] if key in mapped else ""
-                audit.append((number, source("name"), source("court"), source("position"), source("rate"), status))
+                audit.append((number, *[str(raw.get(key, ""))[:300]
+                                        for key in ("name", "court", "position", "rate")], status))
         if totals is not None:
             for index, ((sheet_name, _, _), address) in enumerate(zip(
                     REPORTS, ("C12", "C9", "C10", "C10", "C10", "C10", "C11", "D43"))):

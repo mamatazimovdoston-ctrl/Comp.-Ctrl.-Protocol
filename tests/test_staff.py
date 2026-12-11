@@ -135,3 +135,33 @@ def test_export_script_preserves_numbers_and_allows_reimport():
         assert book.active["J8"].value == 1
         rows, _, errors, _ = data.read_import(output, [], [])
         assert len(rows) == 1 and errors == 0
+
+
+def test_review_resolves_three_unlisted_values_and_does_not_reopen(tmp_path):
+    active, _ = records()
+    staff = data.StaffStore(tmp_path / "staff.sqlite3")
+    staff.import_rows([active | {"name": f"Sinov {index}"} for index in range(367)])
+    source = data.export_xlsx([
+        active | {"position": "Yangi lavozim", "rate": "0.25"},
+        active | {"position": "Yangi lavozim", "rate": "0.5"},
+        active | {"gender": "Ayol xodim"},
+    ], [])
+    pending = []
+    ready, _, invalid, _ = data.read_import(source, [], [], reviews=pending)
+    assert not ready and invalid == 3
+    staff.queue_reviews(pending)
+    staff.queue_reviews(pending)
+    queue = staff.review_items(pending_only=True)
+    assert len(queue) == 3
+    assert not [r for _, row, _ in queue for r in row["errors"] if r not in {"position", "gender"}]
+    for key, row, _ in queue:
+        raw = row["raw"].copy()
+        if "gender" in row["errors"]:
+            raw["gender"] = "Аёл"
+        assert staff.resolve_review(key, raw)
+        assert not staff.resolve_review(key, raw)
+    staff = data.StaffStore(tmp_path / "staff.sqlite3")
+    assert not staff.review_items(pending_only=True)
+    assert sum(count for _, count in data.calculate([r for _, r in staff.records()], 0)) == 370
+    assert [r["rate"] for _, r in staff.records()[-3:]] == ["0.25", "0.5", "1"]
+    assert data.read_import(source, [], [], resolved={key: record for key, _, record in staff.review_items()})[:3] == ([], [], 0)
