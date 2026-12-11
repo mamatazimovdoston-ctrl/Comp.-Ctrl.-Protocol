@@ -225,3 +225,27 @@ def test_approved_position_is_available_for_import_export_and_reports(tmp_path):
     assert translated_title in {cell.value for row in book[tab][address] for cell in row}
     report = book[data.REPORTS[0][0]]
     assert any(row[2] == translated_title and row[-1] == 1 for row in report.iter_rows(values_only=True))
+
+
+def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
+    active, vacant = records()
+    court = data.SAMARKAND_ECONOMIC_COURT
+    specialty = data.SAMARKAND_ECONOMIC_SPECIALTY
+    on = date(2026, 12, 11)
+    assigned = active | {"court": court, "specialty": specialty}
+    quarter = vacant | {"court": court, "specialty": specialty}
+    half = quarter | {"rate": "Вакант (0,50)"}
+    other = assigned | {"position": data.CATALOG["position"][1]}
+    criminal = vacant | {"court": court}
+    filters = {"court": court, "specialty": specialty}
+    entries = data.calculate([assigned, quarter, half, other, criminal], 7, filters, on=on)
+    assert [key[1] for key, _ in entries] == [data.SAMARKAND_INTERDISTRICT_NAME] * 2
+    assert {key[-1]: total for key, total in entries} == {
+        assigned["position"]: Decimal("0.75"), other["position"]: Decimal(0),
+    }
+    assert data.calculate([assigned], 7, filters, on=on)[0][1] == 0
+    assert data.calculate([criminal], 7, {"specialty": criminal["specialty"]}, on=on)[0][0][1] == court
+    assert data.calculate([quarter], 7, filters, on=date(2025, 12, 31))[0][0][1] == court
+    excel = load_workbook(BytesIO(data.export_xlsx([assigned, quarter, half], [], report=7, filters=filters)))
+    assert excel.active["B2"].value == data.SAMARKAND_INTERDISTRICT_NAME
+    assert excel.active["E2"].value == 0.75

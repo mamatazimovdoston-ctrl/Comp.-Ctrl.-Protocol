@@ -387,13 +387,36 @@ def age(record, on):
     return on.year - born.year - ((on.month, on.day) < (born.month, born.day))
 
 
+SAMARKAND_REGION = "Самарқанд"
+SAMARKAND_ECONOMIC_COURT = "Самарқанд т.с"
+SAMARKAND_ECONOMIC_SPECIALTY = "Иқтисодий"
+SAMARKAND_INTERDISTRICT_NAME = "Самарқанд туманлараро иқтисодий суди"
+SAMARKAND_COURT_REFORM = date(2026, 1, 1)
+
+
+def is_interdistrict_economic(record):
+    return (norm(record.get("region")) == norm(SAMARKAND_REGION)
+            and norm(record.get("specialty")) == norm(SAMARKAND_ECONOMIC_SPECIALTY)
+            and norm(record.get("court")) in {
+                norm(SAMARKAND_ECONOMIC_COURT), norm(SAMARKAND_INTERDISTRICT_NAME),
+            })
+
+
 def calculate(records, report, filters=None, on=None, custom_key=None):
     on = on or today()
     dimensions = REPORTS[report][2] if custom_key is None else (custom_key,)
     counts = Counter()
+    show_interdistrict = report == 7 and custom_key is None and on >= SAMARKAND_COURT_REFORM
+    interdistrict_positions = set()
     for record in records:
+        target = show_interdistrict and is_interdistrict_economic(record)
+        if target:
+            record = record | {"region": SAMARKAND_REGION, "court": SAMARKAND_ECONOMIC_COURT,
+                               "specialty": SAMARKAND_ECONOMIC_SPECIALTY}
         if filters and any(record.get(key) != value for key, value in filters.items()):
             continue
+        if target and record.get("position"):
+            interdistrict_positions.add(record["position"])
         if vacant(record) != (report in (6, 7) and custom_key is None):
             continue
         if not vacant(record) and not record.get("birth"):
@@ -401,10 +424,18 @@ def calculate(records, report, filters=None, on=None, custom_key=None):
         if custom_key is None and report == 1 and norm(record.get("specialty")) != norm("ВС Бўлим"):
             continue
         values = dict(record)
+        if target:
+            values["court"] = SAMARKAND_INTERDISTRICT_NAME
         if report == 5 and custom_key is None:
             values["age_group"] = "30 yoshgacha (30 ham kiradi)" if age(record, on) <= 30 else "31 yoshdan boshlab"
         weight = Decimal(re.search(r"\((.*?)\)", record["rate"])[1].replace(",", ".")) if vacant(record) else 1
         counts[tuple(str(values.get(key, "Kiritilmagan")) for key in dimensions)] += weight
+    interdistrict_filters = {"region": SAMARKAND_REGION, "court": SAMARKAND_ECONOMIC_COURT,
+                             "specialty": SAMARKAND_ECONOMIC_SPECIALTY}
+    if show_interdistrict and all(interdistrict_filters.get(key) == value for key, value in (filters or {}).items()):
+        for position in interdistrict_positions or {"—"}:
+            counts.setdefault((SAMARKAND_REGION, SAMARKAND_INTERDISTRICT_NAME,
+                               SAMARKAND_ECONOMIC_SPECIALTY, position), Decimal(0))
     return sorted(counts.items())
 
 

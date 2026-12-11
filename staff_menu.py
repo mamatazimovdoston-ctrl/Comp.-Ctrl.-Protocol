@@ -233,8 +233,19 @@ class StaffMenu:
         value_set = {record[key] for record in records if record.get(key)
                      and (key != "court" or not session.filters.get("region")
                           or record.get("region") == session.filters["region"])}
-        await self.paged(message, session, f"{data.LABELS[key]} filtrini tanlang.",
-                         [(display(value), value) for value in sorted(value_set)], (ALL,))
+        if session.report == 7 and key == "court":
+            region = session.filters.get("region")
+            specialty = session.filters.get("specialty")
+            if region in (None, data.SAMARKAND_REGION) and specialty in (None, data.SAMARKAND_ECONOMIC_SPECIALTY):
+                value_set.add(data.SAMARKAND_ECONOMIC_COURT)
+        rows = [(display(value), value) for value in sorted(value_set)]
+        if session.report == 7 and key == "court" and data.SAMARKAND_ECONOMIC_COURT in value_set:
+            label = display(data.SAMARKAND_INTERDISTRICT_NAME)
+            if session.filters.get("specialty") == data.SAMARKAND_ECONOMIC_SPECIALTY:
+                rows = [(label if value == data.SAMARKAND_ECONOMIC_COURT else text, value) for text, value in rows]
+            elif not session.filters.get("specialty"):
+                rows.insert(0, (label, "interdistrict-economic"))
+        await self.paged(message, session, f"{data.LABELS[key]} filtrini tanlang.", rows, (ALL,))
 
     async def export(self, message, session=None):
         records = [record for _, record in self.store.records()]
@@ -575,6 +586,9 @@ class StaffMenu:
             if text == ALL or choice is not None:
                 if text == ALL:
                     session.filters.pop(key, None)
+                elif key == "court" and choice == "interdistrict-economic":
+                    session.filters.update(region=data.SAMARKAND_REGION, court=data.SAMARKAND_ECONOMIC_COURT,
+                                           specialty=data.SAMARKAND_ECONOMIC_SPECIALTY)
                 else:
                     session.filters[key] = choice
                 if key == "region":
