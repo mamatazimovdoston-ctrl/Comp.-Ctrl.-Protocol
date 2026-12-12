@@ -225,7 +225,8 @@ def test_approved_position_is_available_for_import_export_and_reports(tmp_path):
     assert translated_title in {cell.value for row in book[tab][address] for cell in row}
     report = book[data.REPORTS[0][0]]
     assert report["C12"].data_type == "f"
-    assert report["CL7"].value.startswith("=MAX(0,")
+    other = next(cell for cell in report[5] if cell.value == "Бошқа")
+    assert report.cell(7, other.column).value.startswith("=MAX(0,")
 
 
 def test_vakant_2_shows_samarkand_interdistrict_economic_court(tmp_path):
@@ -362,3 +363,24 @@ def test_roster_uses_requested_regional_court_and_position_order():
     assert [row["name"] for row in sorted(rows, key=data.roster_order)] == expected
     book = load_workbook(BytesIO(data.export_xlsx(rows, [])))
     assert [book.active.cell(i, 5).value for i in range(8, 18)] == expected
+
+
+def test_position_reports_follow_roster_order():
+    active, vacant = records()
+    titles = ("Кадр Бош консультант", "Биринчи бўлим бошлиғи", "Девонхона мудири",
+              "Катта мутахассис", "Архив мудири")
+    regional = {"court": "Самарқанд В.С", "specialty": "ВС Бўлим"}
+    rows = [record | {"position": title, "name": f"Test {index}"} | where
+            for index, title in enumerate(reversed(titles))
+            for record, where in ((active, regional), (vacant, {}))]
+    binary = data.export_xlsx(rows, [], positions=titles)
+    book = load_workbook(BytesIO(binary))
+    for index in (1, 2, 7, 8):
+        tab = book.worksheets[index]
+        columns = [next(cell.column for cell in tab[5] if cell.value == title)
+                   for title in titles[1:]]
+        assert columns == sorted(columns)
+        row = {1: 10, 2: 7, 7: 7, 8: 7}[index]
+        for col in columns:
+            assert tab.cell(row, col).data_type == "f"
+            assert not tab.column_dimensions[tab.cell(5, col).column_letter].hidden

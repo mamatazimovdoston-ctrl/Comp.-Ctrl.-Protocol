@@ -2,7 +2,8 @@
 from copy import copy
 import re
 
-from openpyxl.utils import get_column_letter
+from openpyxl.formula import Tokenizer
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 
 # sheet index -> first data row, last data row, category start, last category start, stride
@@ -53,7 +54,70 @@ def position_count_formula(index, row, column, lookup_row):
                     f")*база!$E${offset}" for offset in range(5, 9))
 
 
-def apply_position_layout(book, records, norm):
+CELL_REF = re.compile(r"(\$?)([A-Z]{1,3})(\$?\d+)")
+
+
+def remap_formula(formula, tab, mapping):
+    tokens = Tokenizer(formula).items
+    for token in tokens:
+        if token.type != "OPERAND" or token.subtype != "RANGE":
+            continue
+        prefix, delimiter, address = token.value.rpartition("!")
+        if delimiter and prefix.strip("'") != tab.title:
+            continue
+        pieces = address.split(":")
+        matches = [CELL_REF.fullmatch(piece) for piece in pieces]
+        if not all(matches):
+            continue
+        positions = [column_index_from_string(match[2]) for match in matches]
+        if len(matches) == 2 and positions[0] != positions[1]:
+            # The template uses local cross-column ranges as SUM arguments.
+            mapped = [mapping.get(col, col) for col in range(positions[0], positions[1]+1)]
+            if mapped != list(range(mapped[0], mapped[0]+len(mapped))):
+                token.value = ",".join(
+                    f"{prefix}{delimiter}{matches[0][1]}{get_column_letter(col)}{matches[0][3]}"
+                    for col in mapped
+                )
+                continue
+        token.value = prefix + delimiter + ":".join(
+            match[1] + get_column_letter(mapping.get(col, col)) + match[3]
+            for match, col in zip(matches, positions)
+        )
+    return "=" + "".join(token.value for token in tokens)
+
+
+def place_position_columns(tab, start, stride, bottom, groups, rank):
+    ordered = sorted(groups, key=lambda col: (tab.column_dimensions[get_column_letter(col)].hidden,
+                                               groups[col] == "Бошқа", rank(groups[col])))
+    mapping = {source + offset: start + index * stride + offset
+               for index, source in enumerate(ordered) for offset in range(stride)}
+    if all(source == dest for source, dest in mapping.items()):
+        return
+
+    merges = [region for region in tab.merged_cells.ranges
+              if region.min_row >= 5 and region.max_row <= bottom and region.min_col in mapping]
+    for region in merges:
+        tab.unmerge_cells(str(region))
+    cells = {(row, col): (tab.cell(row, col).value, tab.cell(row, col).data_type, copy(tab.cell(row, col)._style))
+             for row in range(5, bottom + 1) for col in mapping}
+    widths = {col: copy(tab.column_dimensions[get_column_letter(col)]) for col in mapping}
+    for (row, col), (value, kind, style) in cells.items():
+        dest = tab.cell(row, mapping[col])
+        dest.value, dest.data_type, dest._style = value, kind, style
+    for source, dest in mapping.items():
+        letter = get_column_letter(dest)
+        dim = widths[source]
+        dim.index, dim.min, dim.max = letter, dest, dest
+        tab.column_dimensions[letter] = dim
+    for region in merges:
+        tab.merge_cells(start_row=region.min_row, start_column=mapping[region.min_col],
+                        end_row=region.max_row, end_column=mapping[region.max_col])
+    for cell in tab._cells.values():
+        if cell.data_type == "f":
+            cell.value = remap_formula(cell.value, tab, mapping)
+
+
+def apply_position_layout(book, records, norm, rank):
     lookup = book["база"]
     lookup_rows = {norm(c.value): c.row for c in lookup["G"] if c.row >= 5 and c.value}
     for index, tab in enumerate(book.worksheets[1:9], 1):
@@ -72,6 +136,7 @@ def apply_position_layout(book, records, norm):
         covered = set()
         other_column = last_col if index != 2 else None
         dynamic = []
+        group_names = {}
         for col in range(start, last_col + 1, stride):
             if col == other_column:
                 continue
@@ -86,6 +151,9 @@ def apply_position_layout(book, records, norm):
                         cell.value = (cell.value or "=0") + "+" + addition
                 keys.add(header)
             covered.update(keys)
+            header_title = tab.cell(5, col).value or ""
+            visible_titles = [populated[key] for key in keys if key in populated]
+            group_names[col] = min(visible_titles, key=rank) if visible_titles else header_title
             for offset in range(stride):
                 hide_column(tab, col + offset, widths, not keys.intersection(populated))
         for key, title in populated.items():
@@ -93,6 +161,7 @@ def apply_position_layout(book, records, norm):
                 continue
             col = last_col + stride * (len(dynamic) + 1)
             dynamic.append(col)
+            group_names[col] = title
             for offset in range(stride):
                 for row in range(3, last + (3 if stride == 4 else 2)):
                     tab.cell(row, col + offset)._style = copy(tab.cell(row, start + offset)._style)
@@ -113,6 +182,7 @@ def apply_position_layout(book, records, norm):
                 right = get_column_letter(col + 3)
                 tab.cell(last + 2, col).value = f"=SUM({get_column_letter(col)}{last+1}:{right}{last+1})"
         if other_column:
+            group_names[other_column] = "Бошқа"
             remaining = populated.keys() - covered - {key for key in populated if key in lookup_rows and key != norm("Бошқа")}
             for offset in range(stride):
                 hide_column(tab, other_column + offset, widths, not remaining)
@@ -121,3 +191,4 @@ def apply_position_layout(book, records, norm):
                     cols = list(range(start, other_column, stride)) + dynamic
                     parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in cols)
                     tab.cell(row, other_column + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
+        place_position_columns(tab, start, stride, last + (2 if stride == 4 else 1), group_names, rank)

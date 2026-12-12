@@ -121,12 +121,16 @@ _ROSTER_COURTS = {norm(title): {norm(name): i for i, name in enumerate(courts)}
                   for title, courts in ROSTER_DISTRICTS.items()}
 
 
+def roster_position_rank(title):
+    return _ROSTER_ROLES.get(norm(title), len(ROSTER_POSITIONS))
+
+
 def roster_order(record):
     if norm(record.get("region")) != norm("Самарқанд"):
         return (2,)
     specialty = norm(record.get("specialty"))
     court = norm(record.get("court"))
-    position_rank = _ROSTER_ROLES.get(norm(record.get("position")), len(ROSTER_POSITIONS))
+    position_rank = roster_position_rank(record.get("position"))
     specialty_rank = _ROSTER_SPECIALTIES.get(specialty, len(ROSTER_DISTRICTS))
     if court == norm("Самарқанд В.С"):
         return (0, position_rank, specialty_rank)
@@ -714,7 +718,7 @@ def template_book(records, custom, report, filters, positions):
         key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
         if key in courts:
             court_cell.value = courts[key]
-    apply_position_layout(book, records, norm)
+    apply_position_layout(book, records, norm, roster_position_rank)
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active
