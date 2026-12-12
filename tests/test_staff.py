@@ -338,3 +338,27 @@ def test_dynamic_positions_and_export_layout(tmp_path):
     vacancy_tab = book["Вакант (2)"]
     assert vacancy_tab.row_dimensions[37].hidden
     assert book.security.lockStructure and all(sheet.protection.sheet for sheet in book)
+
+
+def test_roster_uses_requested_regional_court_and_position_order():
+    active, _ = records()
+    def item(name, court, specialty, position):
+        return active | dict(name=name, court=court, specialty=specialty, position=position)
+    rows = [
+        item("Iqtisodiy", "Самарқанд т.с", "Иқтисодий", "Девонхона мудири"),
+        item("Fuqarolik Jomboy", "Жомбой т.с", "Фуқаролик", "Архив мудири"),
+        item("Jinoyat haydovchi", "Самарқанд ш.с", "Жиноят", "Хайдовчи"),
+        item("Viloyat arxiv", "Самарқанд В.С", "ВС Бўлим", "Архив мудири"),
+        item("Jinoyat Qoshrabot", "Қўшработ т.с", "Жиноят", "Фаррош"),
+        item("Viloyat birinchi", "Самарқанд В.С", "ВС Бўлим", "Биринчи бўлим бошлиғи"),
+        item("Fuqarolik Ishtixon", "Иштихон т.с", "Фуқаролик", "Архив мудири"),
+        item("Jinoyat kadr", "Самарқанд ш.с", "Жиноят", "Кадр Бош консультант"),
+        item("Viloyat kadr", "Самарқанд В.С", "ВС Бўлим", "Кадр Бош консультант"),
+        item("Jinoyat Narpay", "Нарпай т.с", "Жиноят", "Фаррош"),
+    ]
+    expected = ["Viloyat kadr", "Viloyat birinchi", "Viloyat arxiv", "Jinoyat kadr",
+                "Jinoyat haydovchi", "Jinoyat Qoshrabot", "Jinoyat Narpay",
+                "Fuqarolik Ishtixon", "Fuqarolik Jomboy", "Iqtisodiy"]
+    assert [row["name"] for row in sorted(rows, key=data.roster_order)] == expected
+    book = load_workbook(BytesIO(data.export_xlsx(rows, [])))
+    assert [book.active.cell(i, 5).value for i in range(8, 18)] == expected

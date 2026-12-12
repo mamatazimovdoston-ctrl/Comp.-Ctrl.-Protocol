@@ -193,7 +193,7 @@ class StaffMenu:
         await self.paged(message, session, heading, rows, (SAVE, DELETE_RECORD) if session.key is not None else (SAVE,))
 
     async def list_records(self, message, session, query=""):
-        entries = self.store.records()
+        entries = sorted(self.store.records(), key=lambda entry: data.roster_order(entry[1]))
         rows = [(record.get("name") or f"Vakant · {display(record['position'])}", key)
                 for key, record in entries if not query or data.norm(query) in data.norm(
                     record.get("name") or record.get("position"))]

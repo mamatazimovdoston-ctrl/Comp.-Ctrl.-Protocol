@@ -80,6 +80,60 @@ def norm(value):
     return "".join(ch for ch in convert(value, "latin").casefold() if ch.isalnum())
 
 
+# The roster's presentation order is independent of SQLite insert and review order.
+ROSTER_POSITIONS = (
+    ("Кадр Бош консультант",),
+    ("Малака ҳайъати котиби",),
+    ("Биринчи бўлим бошлиғи",),
+    ("ОАВ Бош консультант",),
+    ("Девонхона мудири",),
+    ("Девонхона Катта консультант",),
+    ("Статистика Бош консультант",),
+    ("Ижро мониторинги Бош консультант",),
+    ("АКТ Бош мутахассис", "АКТ Бош мутахассиси", "АКТ Бош консультант"),
+    ("Катта мутахассис",),
+    ("Архив мудири",),
+    ("Судья катта ёрдамчиси",),
+    ("Иш юритувчи",),
+    ("Хўжалик мудири",),
+    ("Хайдовчи", "Ҳайдовчи"),
+    ("Фаррош",),
+    ("Ховли супурувчи", "Ҳовли супурувчи"),
+    ("Боғбон",),
+    ("Иситиш тизими оператори",),
+)
+ROSTER_DISTRICTS = {
+    "Жиноят": (
+        "Самарқанд ш.с", "Самарқанд т.с", "Каттақўрғон ш.с", "Каттақўрғон т.с",
+        "Булунғур т.с", "Жомбой т.с", "Иштихон т.с", "Қўшработ т.с",
+        "Нарпай т.с", "Нуробод т.с", "Оқдарё т.с", "Пайариқ т.с",
+        "Пастдарғом т.с", "Пахтачи т.с", "Тайлоқ т.с", "Ургут т.с",
+    ),
+    "Фуқаролик": (
+        "Самарқанд ш.с", "Каттақўрғон т.с", "Иштихон т.с", "Жомбой т.с",
+        "Тайлоқ т.с", "Пайариқ т.с", "Пастдарғом т.с", "Нуробод т.с", "Ургут т.с",
+    ),
+    "Иқтисодий": ("Самарқанд т.с",),
+}
+_ROSTER_ROLES = {norm(title): index for index, names in enumerate(ROSTER_POSITIONS) for title in names}
+_ROSTER_SPECIALTIES = {norm(title): index for index, title in enumerate(ROSTER_DISTRICTS)}
+_ROSTER_COURTS = {norm(title): {norm(name): i for i, name in enumerate(courts)}
+                  for title, courts in ROSTER_DISTRICTS.items()}
+
+
+def roster_order(record):
+    if norm(record.get("region")) != norm("Самарқанд"):
+        return (2,)
+    specialty = norm(record.get("specialty"))
+    court = norm(record.get("court"))
+    position_rank = _ROSTER_ROLES.get(norm(record.get("position")), len(ROSTER_POSITIONS))
+    specialty_rank = _ROSTER_SPECIALTIES.get(specialty, len(ROSTER_DISTRICTS))
+    if court == norm("Самарқанд В.С"):
+        return (0, position_rank, specialty_rank)
+    courts = _ROSTER_COURTS.get(specialty, {})
+    return (1, specialty_rank, courts.get(court, len(courts)), court, position_rank)
+
+
 def today():
     return datetime.now(ZoneInfo("Asia/Tashkent")).date()
 
@@ -640,7 +694,7 @@ def template_book(records, custom, report, filters, positions):
 
     for row in range(8, REGISTER_LAST_ROW + 1):
         roster.cell(row, 24).value = f'=IF(AND(ISNUMBER(M{row}),M{row}>0,M{row}<=$C$5),DATEDIF(M{row},$C$5,"Y"),0)'
-    for row, record in enumerate(records, 8):
+    for row, record in enumerate(sorted(records, key=roster_order), 8):
         for column, (key, _, _, kind) in enumerate(FIELDS, 2):
             value = record.get(key)
             if value is not None and kind == "date":
