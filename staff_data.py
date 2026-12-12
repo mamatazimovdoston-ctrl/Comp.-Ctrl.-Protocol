@@ -1023,17 +1023,19 @@ def add_rank_reminders(roster, script):
                             f'&" "&{label("кун")},{check_appointment})')
         promotion = f'{promote}&CHAR(10)&{next_rank}&" · "&{days_in_position}'
         valid_issued = f"IFERROR(AND(ISNUMBER({issued}),{issued}>0,{issued}<=$C$5),FALSE)"
-        issuer = f"Q{row}"
-        missing_date_detail = f'IF({issued}="",{missing_date},{invalid_date})'
+        issuer = f"TRIM(Q{row})"
+        rank = f"TRIM(O{row})"
+        issued_blank = f'TRIM({issued})=""'
+        missing_date_detail = f'IF({issued_blank},{missing_date},{invalid_date})'
         rank_details = (f'IF(NOT({valid_issued}),{missing_date_detail},"")'
                         f'&IF({issuer}="",IF(NOT({valid_issued})," · ","")&{missing_issuer},"")')
         due = f'IF($C$5>=EDATE({issued},30),{promotion},"")'
         issue_due = f'IF({eligible},{issue}&CHAR(10)&{third},"")'
-        any_details = f'OR({issued}<>"",{issuer}<>"")'
+        any_details = f'OR(NOT({issued_blank}),{issuer}<>"")'
         reminder = roster[f"Y{row}"]
         reminder.value = (
-            f'=IF({current}="",IF({any_details},{fill_details}&CHAR(10)&{missing_rank},""),'
-            f'IF({current}={no_rank},IF({any_details},{check_details}&CHAR(10)&{inconsistent},{issue_due}),'
+            f'=IF({rank}="",IF({any_details},{fill_details}&CHAR(10)&{missing_rank},""),'
+            f'IF({rank}={no_rank},IF({any_details},{check_details}&CHAR(10)&{inconsistent},{issue_due}),'
             f'IF(OR(NOT({valid_issued}),{issuer}=""),{fill_details}&CHAR(10)&{rank_details},'
             f'IF(AND({eligible},{can_promote}),{due},""))))'
         )
@@ -1165,6 +1167,29 @@ def add_attestation_reminders(roster, lookup, script):
         fill=PatternFill(patternType="solid", fgColor="FFFFF2CF", bgColor="FFFFF2CF")))
 
 
+def limit_report_calculation_ranges(book, roster, lookup):
+    """Calculate the live register boundary once for every report formula."""
+    source = quote_sheetname(roster.title)
+    helper = f"{quote_sheetname(lookup.title)}!$W$1"
+    ranges = [f"{source}!${col}$8:${col}${REGISTER_LAST_ROW}" for col in "BDJM"]
+    populated = "+".join(f'({area}<>"")' for area in ranges)
+    lookup["W1"] = f"=IFERROR(LOOKUP(2,1/(({populated})>0),ROW({ranges[0]})),8)"
+    sheets = "|".join(re.escape(name) for name in (source, roster.title))
+    references = re.compile(
+        rf"(?:{sheets})!\$([A-Z]{{1,3}})\$8:\$\1\${REGISTER_LAST_ROW}(?!\d)"
+    )
+
+    def shorten(match):
+        col = match[1]
+        return f"{source}!${col}$8:INDEX({source}!${col}$8:${col}${REGISTER_LAST_ROW},{helper}-7)"
+
+    for sheet in book.worksheets[1:-1]:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if cell.data_type == "f" and isinstance(cell.value, str):
+                    cell.value = references.sub(shorten, cell.value)
+
+
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
@@ -1198,6 +1223,8 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
             management_label=convert("ХОДИМЛАР лавозимлари", script_name),
             technical_rows={cell.row for cell in position_cells if norm(cell.value) in technical_titles},
         )
+    if custom_key is None:
+        limit_report_calculation_ranges(book, book.worksheets[0], book.worksheets[-1])
     if custom_key is None and layout:
         tabs = list(book.worksheets[:9])
         for index, tab in enumerate(tabs):

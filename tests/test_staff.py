@@ -646,7 +646,8 @@ def test_regional_template_recalculates_slots_from_register():
     assert sorted([*order, "Малака ҳайъати котиби", *heads[1:], heads[0]],
                   key=data.regional_position_rank) == [*heads, *order, "Малака ҳайъати котиби"]
     assert "INDEX(" in report["G5"].value
-    assert f"'{roster.title}'!$F$8:$F$5040" in report["G7"].value
+    assert f"'{roster.title}'!$F$8:INDEX(" in report["G7"].value
+    assert "LOOKUP(2" in book.worksheets[-1]["W1"].value
     assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value
                for cell in report._cells.values() if cell.data_type == "f")
     rules = report.conditional_formatting["G8:J9"]
@@ -673,7 +674,7 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "(INT($C$5)-INT(I8)+1)" in register["Y8"].value
     assert "EDATE(P8,30)" in register["Y8"].value
     formula = register["Y8"].value
-    assert all(part in formula for part in ('O8=""', 'P8<>""', 'Q8<>""', 'Q8=""'))
+    assert all(part in formula for part in ('TRIM(O8)=""', 'TRIM(P8)=""', 'TRIM(Q8)<>""', 'TRIM(Q8)=""'))
     assert "MAʼLUMOTLARNI TO‘LDIRING" in formula
     assert "DARAJA BERISH KERAK" in formula
     assert register["Y8"].font.name == "Calibri" and register["Y8"].border.bottom.style == "thin"
