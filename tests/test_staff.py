@@ -633,6 +633,10 @@ def test_regional_template_recalculates_slots_from_register():
     assert not roster["F8"].protection.locked
     assert report.row_dimensions[13].hidden and not report.column_dimensions["G"].hidden
     assert "SMALL(" in report["G13"].value
+    assert all(report.cell(6, col).number_format == "General" for col in range(3, 11))
+    order = ["Кадр Бош консультант", "ОАВ Бош консультант", "Статистика Бош консультант",
+             "Ижро мониторинги Бош консультант", "АКТ Бош консультант"]
+    assert sorted(reversed(order), key=data.regional_position_rank) == order
     assert "INDEX(" in report["G5"].value
     assert f"'{roster.title}'!$F$8:$F$5040" in report["G7"].value
     assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value

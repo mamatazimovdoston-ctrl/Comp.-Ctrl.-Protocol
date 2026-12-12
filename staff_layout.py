@@ -225,6 +225,10 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
                     parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in cols)
                     tab.cell(row, other_column + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
         place_position_columns(tab, start, stride, last + (2 if stride == 4 else 1), group_names, rank)
+        if stride == 4:
+            for cell in tab[6][2:]:
+                if isinstance(cell.value, (int, float)) or cell.data_type == "f":
+                    cell.number_format = "General"
 
 
 def make_regional_report_live(sheet, roster, lookup, position_cells, regional_rank, last_row, *,
@@ -305,6 +309,7 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
                 sheet.cell(row, idx).value = None
                 sheet.cell(row, idx)._style = copy(styles[row, offset])
             sheet[f"{letter}6"] = f'=IF({identifier}=0,"",{lookup_name}!$E${5 + offset})'
+            sheet[f"{letter}6"].number_format = "General"
             criteria = [register_range("B"), "$A7", register_range("D"), "$B7",
                         register_range("F"), f"INDEX({lookup_name}!$G:$G,{identifier})",
                         register_range("M"), '">0"', register_range("J"), f"{letter}$6"]

@@ -170,9 +170,18 @@ def report_position_rank(title):
     return _REPORT_ROLES.get(norm(title), len(REPORT_POSITION_ORDER))
 
 
+_REGIONAL_CHIEF_CONSULTANTS = {norm(title): index for index, title in enumerate((
+    "Кадр Бош консультант", "ОАВ Бош консультант", "Статистика Бош консультант",
+    "Ижро мониторинги Бош консультант", "АКТ Бош консультант",
+))}
+
+
 def regional_position_rank(title):
     key = norm(title)
-    for family in ("Бўлим бошлиғи", "Бош консультант", "Катта консультант",
+    if key.endswith(norm("Бош консультант")):
+        return report_position_rank("Бош консультант"), _REGIONAL_CHIEF_CONSULTANTS.get(
+            key, len(_REGIONAL_CHIEF_CONSULTANTS))
+    for family in ("Бўлим бошлиғи", "Катта консультант",
                    "Бош мутахассис", "Катта мутахассис"):
         ending = norm(family)
         if key.endswith((ending, ending + "i")):
@@ -897,7 +906,7 @@ def template_book(records, custom, report, filters, positions):
         key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
         if key in courts:
             court_cell.value = courts[key]
-    apply_position_layout(book, records, norm, report_position_rank, roster_position_rank, positions)
+    apply_position_layout(book, records, norm, report_position_rank, regional_position_rank, positions)
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active
