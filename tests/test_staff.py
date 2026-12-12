@@ -646,7 +646,8 @@ def test_regional_template_recalculates_slots_from_register():
     assert sorted([*order, "Малака ҳайъати котиби", *heads[1:], heads[0]],
                   key=data.regional_position_rank) == [*heads, *order, "Малака ҳайъати котиби"]
     assert "INDEX(" in report["G5"].value
-    assert f"'{roster.title}'!$F$8:INDEX(" in report["G7"].value
+    assert "StaffReportRowsF" in report["G7"].value
+    assert f"'{roster.title}'!$F$8:INDEX(" in book.defined_names["StaffReportRowsF"].attr_text
     assert "LOOKUP(2" in book.worksheets[-1]["W1"].value
     assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value
                for cell in report._cells.values() if cell.data_type == "f")

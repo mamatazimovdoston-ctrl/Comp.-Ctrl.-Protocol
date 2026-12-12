@@ -1054,10 +1054,13 @@ def add_rank_reminders(roster, script):
             fill=PatternFill(patternType="solid", fgColor=background, bgColor=background)))
 
 
-def calendar_elapsed_formula(start, end, label):
+def completed_months_formula(start, end):
     # Anchor the remaining days to the last completed calendar month.
     span = f"((YEAR({end})-YEAR({start}))*12+MONTH({end})-MONTH({start}))"
-    full_months = f"({span}-IF(EDATE({start},{span})>{end},1,0))"
+    return f"({span}-IF(EDATE({start},{span})>{end},1,0))"
+
+
+def calendar_elapsed_formula(start, end, full_months, label):
     years = f"INT({full_months}/12)"
     months = f"MOD({full_months},12)"
     days = f"({end}-EDATE({start},{full_months}))"
@@ -1119,7 +1122,7 @@ def add_attestation_reminders(roster, lookup, script):
     reminder_font = Font(name="Calibri", size=11)
     roster_ref = quote_sheetname(roster.title)
     lookup_ref = quote_sheetname(lookup.title)
-    deadline_column = get_column_letter(251)
+    deadline_column, overdue_column, tenure_column = map(get_column_letter, (251, 252, 253))
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,'
                     f'OR(G{row}={management},AND(G{row}={technical},F{row}={archivist})))')
@@ -1133,18 +1136,31 @@ def add_attestation_reminders(roster, lookup, script):
                              f'{source_date}<={roster_ref}!$C$5),EDATE({source_date},{months}),0),0)')
         due = f"{lookup_ref}!{date_cell}"
         status = f'IF({no_attestation},{initial},{repeat})'
-        overdue = calendar_elapsed_formula(due, "INT($C$5)", label)
+        today = "INT($C$5)"
+        helper_today = f"INT({roster_ref}!$C$5)"
+        helper_due = date_cell
+        helper_start = f"{roster_ref}!I{row}"
+        overdue_months = f"{overdue_column}{row}"
+        tenure_months = f"{tenure_column}{row}"
+        lookup[overdue_months] = (
+            f'=IF(AND({helper_due}>0,{helper_today}>={helper_due}),'
+            f'{completed_months_formula(helper_due, helper_today)},0)'
+        )
+        lookup[tenure_months] = (
+            f'=IF(AND({helper_due}>{helper_today},{roster_ref}!U{row}=""),'
+            f'{completed_months_formula(helper_start, helper_today)},0)'
+        )
+        overdue = calendar_elapsed_formula(due, today, f"{lookup_ref}!{overdue_months}", label)
         elapsed = f'IF(INT($C$5)={due},{due_today},{overdue}&{overdue_label})'
         source = (f'IF({no_attestation},"I "&{label("санаси + 6 ой")},'
                   f'"U "&IF({repeat_soon},{label("санаси + 6 ой")},{label("санаси + 3 йил")}))')
-        today = "INT($C$5)"
         valid_service = [f'OR({col}{row}="",AND(ISNUMBER({col}{row}),{col}{row}>=0,{col}{row}=INT({col}{row})))'
                          for col in ("AA", "AB", "AC")]
         prior_service = f'IFERROR(AND(SUM(AA{row}:AC{row})>0,{",".join(valid_service)}),FALSE)'
         parts = [f'IF({col}{row}>0,{col}{row}&{label(unit)},"")'
                  for col, unit in (("AC", " йил "), ("AB", " ой "), ("AA", " кун"))]
         formatted_service = f'TRIM({"&".join(parts)})'
-        time_in_role = calendar_elapsed_formula(f"I{row}", today, label)
+        time_in_role = calendar_elapsed_formula(f"I{row}", today, f"{lookup_ref}!{tenure_months}", label)
         worked = f'{in_role}&IF({today}=INT(I{row}),{zero_days},{time_in_role})'
         early_note = (f'IF({prior_service},{by_application},{early})&CHAR(10)&{worked}&" · "&'
                       f'IF({prior_service},{service_label}&{formatted_service},'
@@ -1181,7 +1197,12 @@ def limit_report_calculation_ranges(book, roster, lookup):
 
     def shorten(match):
         col = match[1]
-        return f"{source}!${col}$8:INDEX({source}!${col}$8:${col}${REGISTER_LAST_ROW},{helper}-7)"
+        name = f"StaffReportRows{col}"
+        if name not in book.defined_names:
+            book.defined_names.add(DefinedName(
+                name, attr_text=f"{source}!${col}$8:INDEX({source}!${col}$8:${col}${REGISTER_LAST_ROW},{helper}-7)"
+            ))
+        return name
 
     for sheet in book.worksheets[1:-1]:
         for row in sheet.iter_rows():
