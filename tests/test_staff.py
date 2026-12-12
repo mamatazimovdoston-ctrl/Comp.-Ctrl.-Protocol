@@ -652,3 +652,20 @@ def test_regional_template_recalculates_slots_from_register():
     headings = report.conditional_formatting["K3:N4"]
     inside = next(rule for rule in headings if rule.formula == ["AND($K$14=0,$G$14=$K$14,$O$14=$K$14)"])
     assert inside.dxf.border.left is None and inside.dxf.border.right is None
+
+
+def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intact():
+    active, _ = records()
+    custom = [{"key": "schedule", "label": "Smena", "type": "choice", "choices": ["Kunduz"], "required": False}]
+    active |= {"rank": "Даражаси йўқ", "attestation": "Лойиқ", "schedule": "Kunduz"}
+    ref = data.export_xlsx([active], custom, script="latin")
+    register = load_workbook(BytesIO(ref)).active
+    assert register["Y6"].value == "Mansab darajasi berish muddati kelganlar"
+    assert register.column_dimensions["Y"].hidden and register["Y8"].protection.locked
+    assert not register.protection.formatColumns
+    assert "$A$1:$V$" in register.print_area
+    assert "EDATE(P8,36)" in register["Y8"].value and "Daraja berish kerak" in register["Y8"].value
+    assert register["Z6"].value == "Smena" and register["Z8"].value == "Kunduz"
+    assert any("Z8" in rule for rule in register.data_validations.dataValidation)
+    parsed, issues, errors, _ = data.read_import(ref, custom, [])
+    assert not issues and not errors and parsed[0]["schedule"] == "Kunduz"

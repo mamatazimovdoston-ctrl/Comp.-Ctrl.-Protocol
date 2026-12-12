@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
+from openpyxl.formatting.rule import FormulaRule
+from openpyxl.styles import Alignment, Font, PatternFill
 from copy import copy
 from secrets import token_urlsafe
 from openpyxl.utils.cell import column_index_from_string
@@ -52,6 +53,7 @@ FIELDS = [
 ]
 CATALOG = json.loads(Path(__file__).with_name("staff_catalog.json").read_text(encoding="utf-8"))
 CORE = {"region", "court", "specialty", "position", "rate"}
+RANK_REMINDER_TITLE = "Мансаб даражаси бериш муддати келганлар"
 REPORTS = [
     ("Ходимлар сони", "Xodimlar soni", ("region", "specialty", "position", "rate")),
     ("Вилоят бўлим ходим сони", "Viloyat bo‘limi xodimlari soni", ("region", "specialty", "position", "rate")),
@@ -615,6 +617,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
             lookup[norm(label)] = key
             for script in ("latin", "cyrillic", "new_latin"):
                 lookup.setdefault(norm(convert(label, script)), key)
+    report_only_headers = {"", "n", "no", "yoshi", "yosh", norm(RANK_REMINDER_TITLE)}
     try:
         candidates = [s for s in workbook if norm(s.title) in {"royxat", "list", "spisok", "xodimlar"}]
         best = None
@@ -631,7 +634,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
                     key = lookup.get(norm(cell)) or lookup.get(norm(header))
                     if key and key not in mapped:
                         mapped[key] = index
-                    elif norm(header) not in ("", "n", "no", "yoshi", "yosh"):
+                    elif norm(header) not in report_only_headers:
                         unknown.append(str(cell)[:70])
                 if best is None or len(mapped) > len(best[2]):
                     best = (sheet, number, mapped, unknown)
@@ -778,6 +781,7 @@ def header_style(sheet, number):
 
 TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
 REGISTER_LAST_ROW = 5040
+FIRST_CUSTOM_COLUMN = 26
 
 
 def put_value(sheet, row, column, value):
@@ -846,11 +850,11 @@ def template_book(records, custom, report, filters, positions):
         records = [record for record in records if all(record.get(key) == value for key, value in filters.items())]
     if len(records) > REGISTER_LAST_ROW - 7:
         raise ValueError(f"Namuna {REGISTER_LAST_ROW - 7} ta yozuvni sig‘diradi.")
-    for column, item in enumerate(custom, 25):
+    for column, item in enumerate(custom, FIRST_CUSTOM_COLUMN):
         put_value(roster, 6, column, item["label"])._style = copy(roster["V6"]._style)
         if item["type"] != "choice":
             continue
-        options_column = 24 + column - 25
+        options_column = 24 + column - FIRST_CUSTOM_COLUMN
         letter = get_column_letter(options_column)
         for row, value in enumerate(item["choices"], 1):
             put_value(lookup, row, options_column, value)
@@ -895,7 +899,7 @@ def template_book(records, custom, report, filters, positions):
             if key == "rate" and value and not vacant(record):
                 value = float(value)
             put_value(roster, row, column, value)
-        for column, item in enumerate(custom, 25):
+        for column, item in enumerate(custom, FIRST_CUSTOM_COLUMN):
             put_value(roster, row, column, record.get(item["key"]))
 
     # Preserve the report's rows and formulas while using the current register's court key.
@@ -914,6 +918,58 @@ def template_book(records, custom, report, filters, positions):
     return book
 
 
+def add_rank_reminders(roster, script):
+    """Add a hidden, printable-area-excluded reminder without modifying a recorded rank."""
+    def label(value):
+        return '"' + convert(value, script).replace('"', '""') + '"'
+
+    management = label("Бошқарув ходими")
+    archive = label("Архив мудири")
+    education = [label(title) for title in ("Олий юридик бакалавр", "Олий, юридик бўлмаган бакалавр")]
+    fit = label("Лойиқ")
+    no_rank = label("Даражаси йўқ")
+    regional_court = label("Самарқанд В.С")
+    first, second, third = [label(f"{grade}-даражали юрист") for grade in (1, 2, 3)]
+    issue = label("Даража бериш керак")
+    promote = label("Кўтариш муддати келди")
+    check_date = label("Санани текширинг")
+    today_label = label("бугун")
+    days_label = label(" кун ўтди")
+    header = put_value(roster, 6, 25, convert(RANK_REMINDER_TITLE, script))
+    header._style = copy(roster["V6"]._style)
+    header.protection = copy(roster["X8"].protection)
+    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    reminder_column = roster.column_dimensions["Y"]
+    reminder_column.min = reminder_column.max = 25
+    reminder_column.width = 58
+    reminder_column.hidden = True
+    # Allow opening the hidden reminder on a protected sheet.
+    roster.protection.formatColumns = False
+    for row in range(8, REGISTER_LAST_ROW + 1):
+        eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,G{row}={management},F{row}<>{archive},'
+                    f'OR(N{row}={education[0]},N{row}={education[1]}),V{row}={fit})')
+        current = f"O{row}"
+        issued = f"P{row}"
+        due = f"EDATE({issued},36)"
+        can_promote = f"AND(C{row}={regional_court},OR({current}={second},{current}={third}))"
+        next_rank = f"IF({current}={third},{second},{first})"
+        overdue = f'IF($C$5={due},{today_label},($C$5-{due})&{days_label})'
+        elevated = f'{promote}&" — "&{next_rank}&" · "&{overdue}'
+        deadline = f'IF(IFERROR(AND(ISNUMBER({issued}),{issued}>0,{issued}<=$C$5),FALSE),IF($C$5>={due},{elevated},""),{check_date})'
+        roster[f"Y{row}"] = (f'=IF({eligible},IF({current}={no_rank},{issue}&" — "&{third},'
+                           f'IF({can_promote},{deadline},"")),"")')
+
+    area = f"Y8:Y{REGISTER_LAST_ROW}"
+    red = Font(bold=True, color="9C1726")
+    yellow = Font(bold=True, color="795506")
+    roster.conditional_formatting.add(area, FormulaRule(
+        formula=[f"OR(LEFT(Y8,LEN({issue}))={issue},LEFT(Y8,LEN({promote}))={promote})"],
+        font=red, fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
+    roster.conditional_formatting.add(area, FormulaRule(
+        formula=[f"Y8={check_date}"], font=yellow,
+        fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
+
+
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
@@ -926,6 +982,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
     if script or (layout and custom_key is None):
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and not print_report:
+        add_rank_reminders(book.worksheets[0], script or "cyrillic")
         lookup = book.worksheets[-1]
         _, position_range = next(book.defined_names["лавозим"].destinations)
         position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
