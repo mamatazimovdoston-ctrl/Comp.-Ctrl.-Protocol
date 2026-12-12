@@ -163,7 +163,7 @@ def test_review_resolves_three_unlisted_values_and_does_not_reopen(tmp_path):
     staff = data.StaffStore(tmp_path / "staff.sqlite3")
     assert not staff.review_items(pending_only=True)
     assert sum(count for _, count in data.calculate([r for _, r in staff.records()], 0)) == 370
-    assert [r["rate"] for _, r in staff.records()[-3:]] == ["0.25", "0.5", "1"]
+    assert sorted(r["rate"] for _, r in staff.records()[-3:]) == ["0.25", "0.5", "1"]
     assert data.read_import(source, [], [], resolved={key: record for key, _, record in staff.review_items()})[:3] == ([], [], 0)
 
 
@@ -357,8 +357,8 @@ def test_roster_uses_requested_regional_court_and_position_order():
         item("Viloyat kadr", "Самарқанд В.С", "ВС Бўлим", "Кадр Бош консультант"),
         item("Jinoyat Narpay", "Нарпай т.с", "Жиноят", "Фаррош"),
     ]
-    expected = ["Viloyat kadr", "Viloyat birinchi", "Viloyat arxiv", "Jinoyat kadr",
-                "Jinoyat haydovchi", "Jinoyat Qoshrabot", "Jinoyat Narpay",
+    expected = ["Viloyat kadr", "Viloyat birinchi", "Viloyat arxiv", "Jinoyat haydovchi",
+                "Jinoyat kadr", "Jinoyat Qoshrabot", "Jinoyat Narpay",
                 "Fuqarolik Ishtixon", "Fuqarolik Jomboy", "Iqtisodiy"]
     assert [row["name"] for row in sorted(rows, key=data.roster_order)] == expected
     book = load_workbook(BytesIO(data.export_xlsx(rows, [])))
@@ -384,3 +384,24 @@ def test_position_reports_follow_roster_order():
         for col in columns:
             assert tab.cell(row, col).data_type == "f"
             assert not tab.column_dimensions[tab.cell(5, col).column_letter].hidden
+
+
+
+def test_district_positions_and_appointment_dates_in_roster():
+    active, _ = records()
+    titles = ("Девонхона мудири", "Архив мудири", "Архивариус", "Судья ёрдамчиси",
+              "Тизимни бошқариш мухандиси", "Бино ишчиси", "Хайдовчи", "Фаррош",
+              "Боғбон", "Ховли супурувчи", "Иситиш тизими оператори")
+    district = [active | {"court": "Самарқанд ш.с", "position": title, "name": title} for title in titles]
+    regional = active | {"court": "Самарқанд В.С", "specialty": "Жиноят", "position": "Судья катта ёрдамчиси"}
+    older = district[3] | {"name": "District older", "appointed": "2019-03-02"}
+    newer = district[3] | {"name": "District newer", "appointed": "2022-01-01"}
+    rows = list(reversed(district)) + [
+        newer, regional | {"name": "Regional newer", "appointed": "2024-01-01"},
+        regional | {"name": "Regional older", "appointed": "2018-02-01", "specialty": "Фуқаролик"}, older,
+    ]
+    expected = ["Regional older", "Regional newer", *titles[:3],
+                "District older", "District newer", *titles[3:]]
+    assert [record["name"] for record in sorted(rows, key=data.roster_order)] == expected
+    book = load_workbook(BytesIO(data.export_xlsx(rows, [])))
+    assert [book.active.cell(i, 5).value for i in range(8, 8 + len(rows))] == expected

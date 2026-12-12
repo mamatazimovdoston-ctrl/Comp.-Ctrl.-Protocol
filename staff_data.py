@@ -102,6 +102,21 @@ ROSTER_POSITIONS = (
     ("Боғбон",),
     ("Иситиш тизими оператори",),
 )
+DISTRICT_POSITIONS = (
+    ("Девонхона мудири", "Девонхона"),
+    ("Девонхона Катта консультант",),
+    ("Архив мудири",),
+    ("Архивариус",),
+    ("Судья катта ёрдамчиси",),
+    ("Судья ёрдамчиси", "Судья ёрдамчи"),
+    ("Тизимни бошқариш мухандиси", "Тизимни бошқариш муҳандиси"),
+    ("Бино ишчиси",),
+    ("Хайдовчи", "Ҳайдовчи"),
+    ("Фаррош",),
+    ("Боғбон",),
+    ("Ховли супурувчи", "Ҳовли супурувчи"),
+    ("Иситиш тизими оператори",),
+)
 ROSTER_DISTRICTS = {
     "Жиноят": (
         "Самарқанд ш.с", "Самарқанд т.с", "Каттақўрғон ш.с", "Каттақўрғон т.с",
@@ -116,6 +131,7 @@ ROSTER_DISTRICTS = {
     "Иқтисодий": ("Самарқанд т.с",),
 }
 _ROSTER_ROLES = {norm(title): index for index, names in enumerate(ROSTER_POSITIONS) for title in names}
+_DISTRICT_ROLES = {norm(title): index for index, names in enumerate(DISTRICT_POSITIONS) for title in names}
 _ROSTER_SPECIALTIES = {norm(title): index for index, title in enumerate(ROSTER_DISTRICTS)}
 _ROSTER_COURTS = {norm(title): {norm(name): i for i, name in enumerate(courts)}
                   for title, courts in ROSTER_DISTRICTS.items()}
@@ -126,16 +142,32 @@ def roster_position_rank(title):
 
 
 def roster_order(record):
-    if norm(record.get("region")) != norm("Самарқанд"):
-        return (2,)
+    region = norm(record.get("region"))
     specialty = norm(record.get("specialty"))
     court = norm(record.get("court"))
-    position_rank = roster_position_rank(record.get("position"))
+    position = record.get("position")
+    position_key = norm(position)
+    position_rank = roster_position_rank(position)
     specialty_rank = _ROSTER_SPECIALTIES.get(specialty, len(ROSTER_DISTRICTS))
-    if court == norm("Самарқанд В.С"):
-        return (0, position_rank, specialty_rank)
+    appointed = record.get("appointed")
+    appointment_order = (True, "")
+    if appointed and not vacant(record):
+        try:
+            appointment_order = (False, clean_value("appointed", "date", appointed, record, ()))
+        except ValueError:
+            pass
+
+    if region == norm("Самарқанд") and court == norm("Самарқанд В.С"):
+        position_group = "" if position_key in _ROSTER_ROLES else position_key
+        return (0, position_rank, position_group, appointment_order, specialty_rank)
+
     courts = _ROSTER_COURTS.get(specialty, {})
-    return (1, specialty_rank, courts.get(court, len(courts)), court, position_rank)
+    district_rank = _DISTRICT_ROLES.get(position_key, len(DISTRICT_POSITIONS))
+    position_group = "" if position_key in _DISTRICT_ROLES else position_key
+    district_order = (district_rank, position_rank if position_group else 0, position_group, appointment_order)
+    if region == norm("Самарқанд"):
+        return (1, specialty_rank, courts.get(court, len(courts)), court, *district_order)
+    return (2, region, specialty_rank, specialty, court, *district_order)
 
 
 def today():
