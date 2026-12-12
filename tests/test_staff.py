@@ -267,6 +267,9 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register["E8"].value == "Tahrirlangan xodim"
     assert register["J9"].value is None
     assert register.protection.sheet and book.security.lockStructure
+    assert not register.protection.autoFilter
+    assert register.auto_filter.ref == template.worksheets[0].auto_filter.ref
+    assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     assert all(set(tab.merged_cells.ranges) == set(original.merged_cells.ranges)
                for tab, original in zip(book, template))

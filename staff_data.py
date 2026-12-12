@@ -688,6 +688,8 @@ def template_book(records, custom, report, filters, positions):
     book = load_workbook(TEMPLATE, keep_links=False)
     roster = book.worksheets[0]
     lookup = book["база"]
+    # Excel permits using an existing AutoFilter when this protection flag is disabled.
+    roster.protection.autoFilter = False
     if filters:
         records = [record for record in records if all(record.get(key) == value for key, value in filters.items())]
     if len(records) > REGISTER_LAST_ROW - 7:
