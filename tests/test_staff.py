@@ -543,7 +543,11 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
     assert store.import_rows([employee, second_assignment]) == 2
     original_id = store.records()[0][0]
     workbook = load_workbook(BytesIO(data.export_xlsx([employee], [], positions=store.positions())))
+    for sheet in workbook.worksheets[1:3]:
+        header = next(cell for cell in sheet[5] if cell.value == "АКТ Бош мутахассиси")
+        assert not sheet.column_dimensions[header.column_letter].hidden
     workbook.active["F8"] = "АКТ Бош мутахассиси"
+    workbook.active["T8"] = "+998900000001"
     stream = BytesIO()
     workbook.save(stream)
     incoming, _, invalid, _ = data.read_import(stream.getvalue(), [], [employee, second_assignment],
@@ -565,7 +569,8 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
         assert not sheet.column_dimensions[header.column_letter].hidden
 
     # Older imports could already have stored both copies.
-    store.save(employee)
-    assert store.import_rows([employee, incoming[0]]) == 0
+    old_copy = incoming[0] | {"position": "АКТ Бош консультант"}
+    store.save(old_copy)
+    assert store.import_rows([old_copy, incoming[0]]) == 0
     assert store.import_rows(incoming) == 1
     assert len(store.records()) == 2

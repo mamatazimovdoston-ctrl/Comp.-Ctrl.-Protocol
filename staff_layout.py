@@ -142,6 +142,9 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank):
         widths = column_widths(tab)
         populated = {norm(r.get("position")): r.get("position") for rows in relevant.values() for r in rows
                      if r.get("position")}
+        specialist = norm("АКТ Бош мутахассиси")
+        if index in (1, 2) and specialist in lookup_rows:
+            populated.setdefault(specialist, lookup.cell(lookup_rows[specialist], 7).value)
         covered = set()
         other_column = last_col if index != 2 else None
         dynamic = []

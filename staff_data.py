@@ -297,28 +297,46 @@ def missing_rows(rows, existing):
             yield record, True
 
 
+AKT_CONSULTANT = "АКТ Бош консультант"
+AKT_SPECIALIST = "АКТ Бош мутахассиси"
+
+
+def akt_assignment(record):
+    """Identify an AKT assignment independently of optional Excel fields."""
+    return (norm(convert_person_name(record.get("name") or "")),
+            *(norm(record.get(key)) for key in ("birth", "region", "court", "specialty", "rate")))
+
+
 def import_changes(rows, existing):
-    """Recognize an exact assignment whose AKT title was corrected in Excel."""
+    """Recognize an unambiguous AKT title correction."""
     rows = tuple(rows)
-    consultant = "АКТ Бош консультант"
-    specialist = "АКТ Бош мутахассиси"
-    incoming = Counter(identity(record) for record in rows)
-    current = Counter(identity(record) for record in existing)
-    old_indexes = {identity(record): index for index, record in enumerate(existing)
-                   if record.get("position") == consultant}
+    incoming = Counter((akt_assignment(record), record.get("position")) for record in rows
+                       if record.get("position") in (AKT_CONSULTANT, AKT_SPECIALIST) and not vacant(record))
+    current = {}
+    for index, record in enumerate(existing):
+        if record.get("position") in (AKT_CONSULTANT, AKT_SPECIALIST) and not vacant(record):
+            current.setdefault((akt_assignment(record), record["position"]), []).append(index)
     replacements = {}
-    for record in rows:
-        if record.get("position") != specialist or vacant(record):
+    handled = set()
+    for index, record in enumerate(rows):
+        if record.get("position") != AKT_SPECIALIST or vacant(record):
             continue
-        before = identity(record | {"position": consultant})
-        after = identity(record)
-        if (current[before] == 1 and not incoming[before]
-                and incoming[after] == 1 and current[after] <= 1):
-            replacements[old_indexes[before]] = None if current[after] else record
+        assignment = akt_assignment(record)
+        before = assignment, AKT_CONSULTANT
+        after = assignment, AKT_SPECIALIST
+        old_rows = current.get(before, [])
+        new_rows = current.get(after, [])
+        if len(old_rows) == 1 and not incoming[before] and incoming[after] == 1 and len(new_rows) <= 1:
+            old_index = old_rows[0]
+            if new_rows and identity(existing[old_index] | {"position": AKT_SPECIALIST}) != identity(existing[new_rows[0]]):
+                continue
+            replacements[old_index] = None if new_rows else record
+            handled.add(index)
 
     updated = [replacements.get(index, record) for index, record in enumerate(existing)]
+    outstanding = (record for index, record in enumerate(rows) if index not in handled)
     additions = [record for record, missing in missing_rows(
-        rows, (record for record in updated if record is not None)) if missing]
+        outstanding, (record for record in updated if record is not None)) if missing]
     return replacements, additions
 
 
@@ -603,7 +621,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
             digest = sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
             occurrences[digest] += 1
             review_key = f"{digest}:{occurrences[digest]}"
-            if resolved and review_key in resolved:
+            if resolved and review_key in resolved and norm(raw.get("position")) != norm(AKT_SPECIALIST):
                 status = "Tasdiqlangan"
             else:
                 record, errors = parse_record(raw, custom, positions=positions)
