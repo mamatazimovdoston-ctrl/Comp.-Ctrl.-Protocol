@@ -471,3 +471,27 @@ def test_import_recovers_duplicate_rate_that_shifted_employee_fields():
     stream = BytesIO()
     book.save(stream)
     assert data.read_import(stream.getvalue(), [], [])[2] == 1
+
+
+def test_staff_count_and_vacancy_columns_follow_custom_report_order():
+    active, vacant = records()
+    titles = (
+        "Малака ҳайъати котиби", "Биринчи бўлим бошлиғи", "Девонхона мудири",
+        "Катта консультант", "Бош мутахассис", "Катта мутахассис",
+        "Судья катта ёрдамчиси", "Судья ёрдамчиси", "Архив мудири", "Архивариус",
+        "Тизимни бошқариш мухандиси", "Иш юритувчи", "Хўжалик мудири", "Бино ишчиси",
+        "Хайдовчи", "Фаррош", "Ховли супурувчи", "Боғбон", "Иситиш тизими оператори",
+    )
+    rows = [record | {"court": "Самарқанд ш.с", "position": title}
+            for title in reversed(("Кадр Бош консультант", *titles))
+            for record in (active, vacant)]
+    book = load_workbook(BytesIO(data.export_xlsx(rows, [], positions=titles)))
+    for index, first, total in ((1, "Бош консультант", 12),
+                                (7, "Кадр Бош консультант", 11),
+                                (8, "Кадр Бош консультант", 43)):
+        sheet = book.worksheets[index]
+        visible = [cell for cell in sheet[5] if isinstance(cell.value, str)
+                   and not sheet.column_dimensions[cell.column_letter].hidden
+                   and data.norm(cell.value) in {data.norm(name) for name in (first, *titles)}]
+        assert [data.norm(cell.value) for cell in visible] == [data.norm(name) for name in (first, *titles)]
+        assert all(sheet.cell(total, cell.column).data_type == "f" for cell in visible)

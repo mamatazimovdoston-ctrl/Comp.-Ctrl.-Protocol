@@ -102,6 +102,30 @@ ROSTER_POSITIONS = (
     ("Боғбон",),
     ("Иситиш тизими оператори",),
 )
+REPORT_POSITION_ORDER = (
+    ("Бош консультант", "Кадр Бош консультант", "ОАВ Бош консультант",
+     "Статистика Бош консультант", "Ижро мониторинги Бош консультант", "АКТ Бош консультант"),
+    ("Малака ҳайъати котиби",),
+    ("Бўлим бошлиғи", "Биринчи бўлим бошлиғи", "Статистика Бўлим бошлиғи",
+     "Ижро мониторинги Бўлим бошлиғи", "АКТ Бўлим бошлиғи"),
+    ("Девонхона мудири",),
+    ("Катта консультант", "Девонхона Катта консультант"),
+    ("Бош мутахассис", "Бош мутахассиси", "АКТ Бош мутахассис", "АКТ Бош мутахассиси"),
+    ("Катта мутахассис",),
+    ("Судья катта ёрдамчиси",),
+    ("Судья ёрдамчиси", "Судья ёрдамчи"),
+    ("Архив мудири",),
+    ("Архивариус",),
+    ("Тизимни бошқариш мухандиси", "Тизимни бошқариш муҳандиси"),
+    ("Иш юритувчи",),
+    ("Хўжалик мудири",),
+    ("Бино ишчиси",),
+    ("Хайдовчи", "Ҳайдовчи"),
+    ("Фаррош",),
+    ("Ховли супурувчи", "Ҳовли супурувчи"),
+    ("Боғбон",),
+    ("Иситиш тизими оператори",),
+)
 DISTRICT_POSITIONS = (
     ("Девонхона мудири", "Девонхона"),
     ("Девонхона Катта консультант",),
@@ -131,6 +155,7 @@ ROSTER_DISTRICTS = {
     "Иқтисодий": ("Самарқанд т.с",),
 }
 _ROSTER_ROLES = {norm(title): index for index, names in enumerate(ROSTER_POSITIONS) for title in names}
+_REPORT_ROLES = {norm(title): index for index, names in enumerate(REPORT_POSITION_ORDER) for title in names}
 _DISTRICT_ROLES = {norm(title): index for index, names in enumerate(DISTRICT_POSITIONS) for title in names}
 _ROSTER_SPECIALTIES = {norm(title): index for index, title in enumerate(ROSTER_DISTRICTS)}
 _ROSTER_COURTS = {norm(title): {norm(name): i for i, name in enumerate(courts)}
@@ -139,6 +164,10 @@ _ROSTER_COURTS = {norm(title): {norm(name): i for i, name in enumerate(courts)}
 
 def roster_position_rank(title):
     return _ROSTER_ROLES.get(norm(title), len(ROSTER_POSITIONS))
+
+
+def report_position_rank(title):
+    return _REPORT_ROLES.get(norm(title), len(REPORT_POSITION_ORDER))
 
 
 def roster_order(record):
@@ -779,7 +808,7 @@ def template_book(records, custom, report, filters, positions):
         key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
         if key in courts:
             court_cell.value = courts[key]
-    apply_position_layout(book, records, norm, roster_position_rank)
+    apply_position_layout(book, records, norm, report_position_rank, roster_position_rank)
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active
