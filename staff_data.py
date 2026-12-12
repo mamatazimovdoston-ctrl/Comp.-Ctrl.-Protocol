@@ -297,6 +297,31 @@ def missing_rows(rows, existing):
             yield record, True
 
 
+def import_changes(rows, existing):
+    """Recognize an exact assignment whose AKT title was corrected in Excel."""
+    rows = tuple(rows)
+    consultant = "АКТ Бош консультант"
+    specialist = "АКТ Бош мутахассиси"
+    incoming = Counter(identity(record) for record in rows)
+    current = Counter(identity(record) for record in existing)
+    old_indexes = {identity(record): index for index, record in enumerate(existing)
+                   if record.get("position") == consultant}
+    replacements = {}
+    for record in rows:
+        if record.get("position") != specialist or vacant(record):
+            continue
+        before = identity(record | {"position": consultant})
+        after = identity(record)
+        if (current[before] == 1 and not incoming[before]
+                and incoming[after] == 1 and current[after] <= 1):
+            replacements[old_indexes[before]] = None if current[after] else record
+
+    updated = [replacements.get(index, record) for index, record in enumerate(existing)]
+    additions = [record for record, missing in missing_rows(
+        rows, (record for record in updated if record is not None)) if missing]
+    return replacements, additions
+
+
 class StaffStore:
     def __init__(self, path):
         self.path = path
@@ -337,15 +362,19 @@ class StaffStore:
         custom = self.custom()
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            existing = (json.loads(body) for (body,) in db.execute("SELECT body FROM records"))
-            count = 0
-            for record, missing in missing_rows(rows, existing):
-                if not missing:
-                    continue
+            entries = [(key, json.loads(body)) for key, body in db.execute("SELECT id, body FROM records")]
+            replacements, additions = import_changes(rows, [record for _, record in entries])
+            for index, record in replacements.items():
+                key = entries[index][0]
+                if record is None:
+                    db.execute("DELETE FROM records WHERE id=?", (key,))
+                else:
+                    validate(record, custom)
+                    db.execute("UPDATE records SET body=? WHERE id=?", (json.dumps(record, ensure_ascii=False), key))
+            for record in additions:
                 validate(record, custom)
                 db.execute("INSERT INTO records(body) VALUES (?)", (json.dumps(record, ensure_ascii=False),))
-                count += 1
-        return count
+            return len(replacements) + len(additions)
 
     def review_items(self, pending_only=False):
         query = "SELECT key, body, resolved FROM staff_reviews"

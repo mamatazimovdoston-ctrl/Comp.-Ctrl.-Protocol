@@ -345,7 +345,7 @@ class StaffMenu:
             audit, valid, excel, reviews = [], [], {}, []
             resolved = {key: record for key, _, record in self.store.review_items() if record is not None}
             existing = [record for _, record in self.store.records()]
-            rows, issues, invalid, unknown = await asyncio.to_thread(
+            _, issues, invalid, unknown = await asyncio.to_thread(
                 data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews, resolved, self.store.positions())
             self.store.queue_reviews(reviews)
         except ValueError as exc:
@@ -354,16 +354,23 @@ class StaffMenu:
         except Exception:
             await message.answer("Excel faylini o‘qib bo‘lmadi.")
             return
-        session.pending = valid if rows else None
+        replacements, rows = data.import_changes(valid, existing)
+        has_changes = bool(rows or replacements)
+        session.pending = valid if has_changes else None
         session.audit = audit
-        projected = existing + rows
+        projected = [replacements.get(index, record) for index, record in enumerate(existing)]
+        projected = [record for record in projected if record is not None] + rows
         session.audit_summaries = [
             (index, excel.get(index), sum(count for _, count in data.calculate(existing, index)),
              sum(count for _, count in data.calculate(projected, index)))
             for index in range(len(data.REPORTS))
         ]
-        unchanged = len(valid) - len(rows)
-        information = f"Importga tayyor: {len(rows)}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
+        updates = sum(record is not None for record in replacements.values())
+        duplicates = len(replacements) - updates
+        unchanged = len(valid) - len(rows) - updates
+        information = f"Yangi yozuv: {len(rows)}\nLavozimi yangilanadi: {updates}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
+        if duplicates:
+            information += f"\nEski lavozimdagi takroriy yozuv birlashtiriladi: {duplicates}"
         for index in (0, 6):
             _, cached, current, after = session.audit_summaries[index]
             label = data.REPORTS[index][1]
@@ -374,7 +381,7 @@ class StaffMenu:
         if issues:
             information += "\n\n" + "\n".join(issues)
         await message.answer(information[:3500], reply_markup=keys(
-            [*([IMPORT_SAVE] if rows else []), AUDIT_EXPORT, *([NEEDS_REVIEW] if invalid else []), IMPORT, MENU, BACK]))
+            [*([IMPORT_SAVE] if has_changes else []), AUDIT_EXPORT, *([NEEDS_REVIEW] if invalid else []), IMPORT, MENU, BACK]))
 
     async def settings(self, message, session):
         session.mode = "settings"
@@ -616,7 +623,7 @@ class StaffMenu:
             if text == IMPORT_SAVE and session.pending is not None:
                 count = self.store.import_rows(session.pending)
                 session.pending = None
-                await message.answer(f"{count} ta yozuv import qilindi.")
+                await message.answer(f"{count} ta yozuvga import o‘zgarishi qo‘llandi.")
                 await self.main(message, message.from_user.id, session.script)
             elif text == AUDIT_EXPORT and session.audit:
                 payload = await asyncio.to_thread(data.import_audit_xlsx, session.audit, session.script, session.audit_summaries)

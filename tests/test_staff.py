@@ -528,3 +528,39 @@ def test_staff_exports_correct_name_transliteration_and_reimport():
             spelling[index] for spelling in examples.values()
         ]
         assert data.read_import(binary, [], rows)[:3] == ([], [], 0)
+
+
+def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    employee, _ = records()
+    employee |= {"specialty": "ВС Бўлим", "position": "АКТ Бош консультант"}
+    second_assignment = employee | {"rate": "0.5"}
+    assert store.import_rows([employee, second_assignment]) == 2
+    original_id = store.records()[0][0]
+    workbook = load_workbook(BytesIO(data.export_xlsx([employee], [], positions=store.positions())))
+    workbook.active["F8"] = "АКТ Бош мутахассиси"
+    stream = BytesIO()
+    workbook.save(stream)
+    incoming, _, invalid, _ = data.read_import(stream.getvalue(), [], [employee, second_assignment],
+                                               positions=store.positions())
+    assert not invalid and len(incoming) == 1
+    assert store.import_rows(incoming) == 1
+    assert store.records()[0] == (original_id, incoming[0])
+    assert store.records()[1][1] == second_assignment
+    assert store.import_rows(incoming) == 0
+
+    rows = [record for _, record in store.records()]
+    for report in (0, 1):
+        assert any(key[2] == "АКТ Бош мутахассиси" and total == 1
+                   for key, total in data.calculate(rows, report))
+    book = load_workbook(BytesIO(data.export_xlsx(rows, [], positions=store.positions())))
+    assert any(book.active.cell(row, 6).value == "АКТ Бош мутахассиси" for row in (8, 9))
+    for sheet in book.worksheets[1:3]:
+        header = next(cell for cell in sheet[5] if cell.value == "АКТ Бош мутахассиси")
+        assert not sheet.column_dimensions[header.column_letter].hidden
+
+    # Older imports could already have stored both copies.
+    store.save(employee)
+    assert store.import_rows([employee, incoming[0]]) == 0
+    assert store.import_rows(incoming) == 1
+    assert len(store.records()) == 2
