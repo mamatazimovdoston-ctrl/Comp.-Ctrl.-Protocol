@@ -407,3 +407,42 @@ def test_district_positions_and_appointment_dates_in_roster():
     assert [record["name"] for record in sorted(rows, key=data.roster_order)] == expected
     book = load_workbook(BytesIO(data.export_xlsx(rows, [])))
     assert [book.active.cell(i, 5).value for i in range(8, 8 + len(rows))] == expected
+
+
+def test_reports_open_as_images_and_download_selected_report(tmp_path, monkeypatch):
+    import staff_menu
+
+    rendered = []
+    def render(workbook, *, single_page):
+        assert single_page
+        book = load_workbook(BytesIO(workbook))
+        rendered.append(book.active.title)
+        assert [sheet.title for sheet in book if sheet.sheet_state == "visible"] == [book.active.title]
+        assert book.active.print_area and book.active.page_setup.fitToWidth == 1
+        return b"png", b"pdf", b"photo"
+
+    monkeypatch.setattr(staff_menu, "render_report", render)
+
+    async def run():
+        store = data.StaffStore(tmp_path / "staff.sqlite3")
+        store.import_rows([records()[0]])
+        menu = StaffMenu(store)
+        replies = []
+
+        async def answer(text, **kwargs):
+            replies.append(text)
+
+        async def receive_file(file):
+            replies.append(file)
+
+        message = SimpleNamespace(text="", answer=answer, answer_photo=receive_file,
+                                  answer_document=receive_file)
+        await menu.main(message, 9, "cyrillic")
+        for command in ("Hisobotlar", "1. Xodimlar soni", "PNG yuklash", "PDF yuklash",
+                        "Hisobotlar", "2. Viloyat bo‘limi xodimlari soni"):
+            message.text = convert(command, "cyrillic")
+            await menu.handle(message, 9)
+        assert rendered == [data.REPORTS[i][0] for i in (0, 1)]
+        assert [item.data for item in replies if not isinstance(item, str)] == [b"photo", b"png", b"pdf", b"photo"]
+
+    asyncio.run(run())

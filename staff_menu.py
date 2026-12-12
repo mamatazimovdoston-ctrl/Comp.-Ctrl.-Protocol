@@ -1,5 +1,7 @@
 """Private Telegram menu for the staff register."""
 import asyncio
+import logging
+import subprocess
 from dataclasses import dataclass, field
 from io import BytesIO
 from uuid import uuid4
@@ -8,6 +10,7 @@ import unicodedata
 from aiogram.types import BufferedInputFile, KeyboardButton, ReplyKeyboardMarkup
 
 import staff_data as data
+from staff_report import render_report
 from transliteration import convert, SCRIPTS
 
 ENTRY = "👥 Xodimlar boshqaruvi"
@@ -32,6 +35,9 @@ SKIP = "O‘tkazib yuborish"
 NEXT = "Keyingi ›"
 PREVIOUS = "‹ Oldingi"
 REPORT_EXPORT = "Hisobotni Excelga chiqarish"
+REPORT_PNG = "PNG yuklash"
+REPORT_PDF = "PDF yuklash"
+LOG = logging.getLogger(__name__)
 ALL = "Barchasi"
 FIELD_TYPES = {"Tanlash": "choice", "Matn": "text", "Sana": "date", "Son": "number"}
 PAGE_SIZE = 10
@@ -105,6 +111,7 @@ class StaffSession:
     editing: bool = False
     report: int | str = 0
     filters: dict = field(default_factory=dict)
+    report_image: tuple[bytes, bytes, bytes] | None = None
     custom_field: dict = field(default_factory=dict)
 
 
@@ -112,6 +119,7 @@ class StaffMenu:
     def __init__(self, store):
         self.store = store
         self.sessions = {}
+        self.report_render_lock = asyncio.Lock()
 
     async def open(self, message, uid):
         self.sessions[uid] = StaffSession()
@@ -206,33 +214,53 @@ class StaffMenu:
         rows.extend((item["label"], item["key"]) for item in self.store.custom() if item["report"])
         await self.paged(message, session, "Hisobotni tanlang.", rows)
 
-    def report_rows(self, session):
-        records = [record for _, record in self.store.records()]
-        index = session.report if isinstance(session.report, int) else 0
-        custom_key = session.report if isinstance(session.report, str) else None
-        return data.calculate(records, index, session.filters, custom_key=custom_key)
+    def report_title(self, session):
+        if isinstance(session.report, int):
+            return data.REPORTS[session.report][1]
+        return next(item["label"] for item in self.store.custom() if item["key"] == session.report)
 
     async def report_view(self, message, session):
         session.mode = "report"
-        entries = self.report_rows(session)
-        last = max(0, (len(entries) - 1) // PAGE_SIZE)
-        session.page = max(0, min(session.page, last))
-        start = session.page * PAGE_SIZE
-        rows = [" / ".join(display(v) for v in values) + f" · {count}"
-                for values, count in entries[start:start + PAGE_SIZE]]
-        unit = "stavka" if session.report in (6, 7) else "xodim"
-        title = (data.REPORTS[session.report][1] if isinstance(session.report, int)
-                 else next(item["label"] for item in self.store.custom() if item["key"] == session.report))
-        total = sum(count for _, count in entries)
-        buttons = ["Hudud filtri", "Sud filtri", "Ixtisoslik filtri"]
-        if session.page:
-            buttons.append(PREVIOUS)
-        if session.page < last:
-            buttons.append(NEXT)
+        session.report_image = None
+        session.choices.clear()
+        buttons = ["Hudud filtri", "Sud filtri", "Ixtisoslik filtri",
+                   REPORT_PNG, REPORT_PDF, REPORT_EXPORT, REPORTS, MENU, BACK]
         criteria = ", ".join(display(value) for value in session.filters.values())
-        await message.answer(f"{title} · Jami {total} {unit}\n{criteria or ALL}\n\n" +
-                             ("\n".join(rows) if rows else "Ma’lumot yo‘q."),
-                             reply_markup=keys([*buttons, REPORT_EXPORT, REPORTS, MENU, BACK]))
+        await message.answer(f"{self.report_title(session)} · {criteria or ALL}",
+                             reply_markup=keys(buttons))
+        await self.send_report_image(message, session)
+
+    async def send_report_image(self, message, session, format=None):
+        title = convert(self.report_title(session), session.script)
+        selection = session.report, session.filters.copy()
+        index, filters = selection
+        custom_key = index if isinstance(index, str) else None
+        try:
+            async with self.report_render_lock:
+                if session.mode != "report" or selection != (session.report, session.filters):
+                    return
+                if session.report_image is None:
+                    records = [record for _, record in self.store.records()]
+                    args = (records, self.store.custom(), 0 if custom_key else index, filters,
+                            custom_key, session.script, self.store.positions(), self.store.layout())
+                    def render():
+                        return render_report(data.export_xlsx(*args, print_report=True),
+                                             single_page=custom_key is None)
+                    images = await asyncio.to_thread(render)
+                    if session.mode != "report" or selection != (session.report, session.filters):
+                        return
+                    session.report_image = images
+                png, pdf, photo = session.report_image
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            LOG.exception("Unable to render staff report")
+            await message.answer("Hisobot rasmi tayyorlanmadi. Excel faylini yuklashingiz mumkin.")
+            return
+        if format == "PNG":
+            await message.answer_document(BufferedInputFile(png, filename=title + ".png"))
+        elif format == "PDF":
+            await message.answer_document(BufferedInputFile(pdf, filename=title + ".pdf"))
+        else:
+            await message.answer_photo(BufferedInputFile(photo, filename=title + ".jpg"))
 
     async def filter_options(self, message, session, key):
         records = [record for _, record in self.store.records()]
@@ -484,8 +512,6 @@ class StaffMenu:
                 await self.review(message, session)
             elif mode == "reports":
                 await self.reports(message, session)
-            elif mode == "report":
-                await self.report_view(message, session)
             elif mode == "list":
                 await self.paged(message, session, "Xodimlar ro‘yxati", session.items)
             elif mode == "import_review_list":
@@ -609,7 +635,9 @@ class StaffMenu:
             await self.report_view(message, session)
         elif mode == "report":
             mapping = {"Hudud filtri": "region", "Sud filtri": "court", "Ixtisoslik filtri": "specialty"}
-            if text == REPORT_EXPORT:
+            if text in (REPORT_PNG, REPORT_PDF):
+                await self.send_report_image(message, session, "PNG" if text == REPORT_PNG else "PDF")
+            elif text == REPORT_EXPORT:
                 await self.export(message, session)
             elif text == REPORTS:
                 session.page = 0

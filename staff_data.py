@@ -54,7 +54,7 @@ CATALOG = json.loads(Path(__file__).with_name("staff_catalog.json").read_text(en
 CORE = {"region", "court", "specialty", "position", "rate"}
 REPORTS = [
     ("Ходимлар сони", "Xodimlar soni", ("region", "specialty", "position", "rate")),
-    ("Вилоят бўлим ходим сони", "Viloyat bo‘limi xodimlari", ("region", "specialty", "position", "rate")),
+    ("Вилоят бўлим ходим сони", "Viloyat bo‘limi xodimlari soni", ("region", "specialty", "position", "rate")),
     ("Жинси", "Jinsi", ("specialty", "gender", "kind")),
     ("Миллати", "Millati", ("specialty", "nationality")),
     ("Маълумоти", "Ma’lumoti", ("specialty", "education", "gender")),
@@ -758,7 +758,7 @@ def template_book(records, custom, report, filters, positions):
     return book
 
 
-def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None):
+def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
     else:
@@ -766,6 +766,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         book.active.title = "Hisobot"
         add_report(book.active, records, report, filters, custom_key, custom)
         book.active.protection.sheet = True
+    report_tab = book.active
     if script or (layout and custom_key is None):
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and layout:
@@ -793,6 +794,9 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
             if position is not None:
                 book.move_sheet(tab, offset=position - 1 - book.index(tab))
         book.active = active if active.sheet_state == "visible" else tabs[0]
+    if print_report:
+        from staff_report import prepare_print
+        prepare_print(book, report_tab, report if custom_key is None else None)
     password = token_urlsafe(12)
     for tab in book:
         tab.protection.sheet = True
