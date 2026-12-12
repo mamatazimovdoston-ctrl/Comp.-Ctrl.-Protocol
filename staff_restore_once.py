@@ -3,7 +3,7 @@ import json
 import os
 from contextlib import closing
 
-from staff_data import norm, validate
+from staff_data import calculate, norm, validate
 
 
 def restore_from_env(store):
@@ -21,4 +21,7 @@ def restore_from_env(store):
                         for item in existing)
         if added:
             db.execute("INSERT INTO records(body) VALUES (?)", (json.dumps(record, ensure_ascii=False),))
-    print(f"Staff restoration completed: inserted={int(added)}.", flush=True)
+    if added:
+        existing.append(record)
+    total = sum(count for _, count in calculate(existing, 0))
+    print(f"Staff restoration completed: inserted={int(added)}, report_staff={total}.", flush=True)
