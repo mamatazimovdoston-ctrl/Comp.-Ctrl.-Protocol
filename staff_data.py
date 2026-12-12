@@ -170,6 +170,17 @@ def report_position_rank(title):
     return _REPORT_ROLES.get(norm(title), len(REPORT_POSITION_ORDER))
 
 
+def regional_position_rank(title):
+    key = norm(title)
+    for family in ("Бўлим бошлиғи", "Бош консультант", "Катта консультант",
+                   "Бош мутахассис", "Катта мутахассис"):
+        ending = norm(family)
+        if key.endswith((ending, ending + "i")):
+            main_title = key in (ending, norm("Биринчи бўлим бошлиғи"))
+            return report_position_rank(family), 0 if main_title else 1
+    return report_position_rank(title), 0
+
+
 def roster_order(record):
     region = norm(record.get("region"))
     specialty = norm(record.get("specialty"))
@@ -908,8 +919,21 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         lookup = book.worksheets[-1]
         _, position_range = next(book.defined_names["лавозим"].destinations)
         position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
-        make_regional_report_live(book.worksheets[2], book.worksheets[0], lookup, position_cells,
-                                  roster_position_rank, REGISTER_LAST_ROW)
+        script_name = script or "cyrillic"
+        technical_titles = {norm(title) for title in (
+            "Хўжалик мудири", "Архивариус", "Иш юритувчи", "Тизимни бошқариш мухандиси",
+            "Курьер", "Хайдовчи", "Комендант", "Бино ишчиси", "Боғбон", "Фаррош",
+            "Ховли супурувчи", "Иситиш тизими оператори",
+        )}
+        make_regional_report_live(
+            book.worksheets[2], book.worksheets[0], lookup, position_cells,
+            regional_position_rank, REGISTER_LAST_ROW,
+            technical_kind=convert("Техник ходим", script_name),
+            management_kind=convert("Бошқарув ходими", script_name),
+            technical_label=convert("Техник", script_name),
+            management_label=convert("Бошқарув ходимлари", script_name),
+            technical_rows={cell.row for cell in position_cells if norm(cell.value) in technical_titles},
+        )
     if custom_key is None and layout:
         tabs = list(book.worksheets[:9])
         for index, tab in enumerate(tabs):

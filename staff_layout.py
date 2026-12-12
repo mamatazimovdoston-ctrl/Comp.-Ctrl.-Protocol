@@ -227,7 +227,8 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
         place_position_columns(tab, start, stride, last + (2 if stride == 4 else 1), group_names, rank)
 
 
-def make_regional_report_live(sheet, roster, lookup, position_cells, regional_rank, last_row):
+def make_regional_report_live(sheet, roster, lookup, position_cells, regional_rank, last_row, *,
+                              technical_kind, management_kind, technical_label, management_label, technical_rows):
     """Pack positions with staff or vacancies into the leftmost report columns."""
     from openpyxl.styles import Alignment
     from openpyxl.utils.cell import quote_sheetname
@@ -248,8 +249,8 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
     for region in list(sheet.merged_cells.ranges):
         if region.min_col >= first_col:
             sheet.unmerge_cells(str(region))
-    sheet.merge_cells(start_row=3, start_column=first_col, end_row=4, end_column=last_col)
-    sheet["G3"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    sheet["G3"] = None
+    sheet.row_dimensions[14].hidden = True
     sheet.row_dimensions[7].hidden = False
     sheet.row_dimensions[selection_row].hidden = True
     sheet.sheet_view.showGridLines = False
@@ -264,7 +265,12 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
         employed = "COUNTIFS(" + ",".join([*base, register_range("M"), '">0"', register_range("J"), '">0"']) + ")"
         vacancies = ["COUNTIFS(" + ",".join([*base, register_range("J"), f"{lookup_name}!$E${row}"]) + ")"
                      for row in range(9, 13)]
-        sheet[f"{helper}{slot}"] = f'=IF({"+".join([employed, *vacancies])}>0,{slot},"")'
+        kind_range = register_range("G")
+        technical = "COUNTIFS(" + ",".join([*base, kind_range, f'"{technical_kind}"', register_range("J"), '"<>"']) + ")"
+        management = "COUNTIFS(" + ",".join([*base, kind_range, f'"{management_kind}"', register_range("J"), '"<>"']) + ")"
+        fallback = 1 if position.row in technical_rows else 0
+        section = f"IF({management}>0,0,IF({technical}>0,1,{fallback}))"
+        sheet[f"{helper}{slot}"] = f'=IF({"+".join([employed, *vacancies])}>0,{slot}+{len(ranks)}*{section},"")'
         sheet[f"{lookup_index}{slot}"] = position.row
     sheet.column_dimensions[helper].hidden = True
     sheet.column_dimensions[lookup_index].hidden = True
@@ -276,7 +282,16 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
         start = get_column_letter(column)
         end = get_column_letter(column + stride - 1)
         identifier = f"${start}${selection_row}"
-        sheet.cell(selection_row, column).value = f"=IFERROR(INDEX({position_rows},SMALL({active_positions},{slot})),0)"
+        section_cell = f"{start}14"
+        selected = f"SMALL({active_positions},{slot})"
+        sheet.cell(selection_row, column).value = f"=IFERROR(INDEX({position_rows},MOD({selected}-1,{len(ranks)})+1),0)"
+        sheet[section_cell] = f"=IFERROR(INT(({selected}-1)/{len(ranks)}),-1)"
+        previous = get_column_letter(column - stride) + "14" if slot > 1 else "-1"
+        sheet.merge_cells(f"{start}3:{end}4")
+        sheet[f"{start}3"] = (f'=IF(OR({identifier}=0,{section_cell}={previous}),"",'
+                              f'IF({section_cell}=1,"{technical_label}","{management_label}"))')
+        sheet[f"{start}3"].alignment = Alignment(horizontal="center", vertical="center", shrink_to_fit=True)
+        sheet[f"{start}3"].font = copy(sheet[f"{start}5"].font)
         for offset in range(stride):
             idx = column + offset
             letter = get_column_letter(idx)
@@ -301,11 +316,10 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
 def style_regional_position_slots(sheet):
     """Only active positions receive a table background and borders."""
     from openpyxl.formatting.rule import FormulaRule
-    from openpyxl.styles import Border, PatternFill, Side
+    from openpyxl.styles import Border, Font, PatternFill, Side
 
-    heading = next(region for region in sheet.merged_cells.ranges
-                   if region.min_row == 3 and region.min_col == 7)
-    last_col = heading.max_col
+    last_col = max(region.max_col for region in sheet.merged_cells.ranges
+                   if region.min_row == 3 and region.min_col >= 7)
     blank_fill = PatternFill()
     blank_border = Border()
     line = Side(style="thin", color="000000")
@@ -322,6 +336,14 @@ def style_regional_position_slots(sheet):
         if old_rule in sheet.conditional_formatting:
             del sheet.conditional_formatting[old_rule]
         active = [f"${start}$13>0"]
+        heading_area = f"{start}3:{end}4"
+        if heading_area in sheet.conditional_formatting:
+            del sheet.conditional_formatting[heading_area]
+        heading_fill = PatternFill(patternType="solid", fgColor="F2F2F2", bgColor="F2F2F2")
+        for section in (0, 1):
+            font = Font(bold=True, color="C00000" if section else "000000")
+            sheet.conditional_formatting.add(heading_area, FormulaRule(
+                formula=[f"${start}$14={section}"], fill=heading_fill, border=table_border, font=font))
         for top, bottom, color in ((5, 6, "F2F2F2"), (7, 7, "FFFFFF"), (8, 9, "DAE3F3")):
             area = f"{start}{top}:{end}{bottom}"
             if area in sheet.conditional_formatting:
