@@ -637,6 +637,9 @@ def test_regional_template_recalculates_slots_from_register():
     order = ["Кадр Бош консультант", "ОАВ Бош консультант", "Статистика Бош консультант",
              "Ижро мониторинги Бош консультант", "АКТ Бош консультант"]
     assert sorted(reversed(order), key=data.regional_position_rank) == order
+    heads = ["Биринчи бўлим бошлиғи", "Ижро мониторинги Бўлим бошлиғи", "АКТ Бўлим бошлиғи"]
+    assert sorted([*order, "Малака ҳайъати котиби", *heads[1:], heads[0]],
+                  key=data.regional_position_rank) == [*heads, *order, "Малака ҳайъати котиби"]
     assert "INDEX(" in report["G5"].value
     assert f"'{roster.title}'!$F$8:$F$5040" in report["G7"].value
     assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value

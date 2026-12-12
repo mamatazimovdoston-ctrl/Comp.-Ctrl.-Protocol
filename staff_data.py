@@ -178,15 +178,16 @@ _REGIONAL_CHIEF_CONSULTANTS = {norm(title): index for index, title in enumerate(
 
 def regional_position_rank(title):
     key = norm(title)
+    if key.endswith(norm("Бўлим бошлиғи")):
+        return -1, 0 if key == norm("Биринчи бўлим бошлиғи") else 1
     if key.endswith(norm("Бош консультант")):
         return report_position_rank("Бош консультант"), _REGIONAL_CHIEF_CONSULTANTS.get(
             key, len(_REGIONAL_CHIEF_CONSULTANTS))
-    for family in ("Бўлим бошлиғи", "Катта консультант",
+    for family in ("Катта консультант",
                    "Бош мутахассис", "Катта мутахассис"):
         ending = norm(family)
         if key.endswith((ending, ending + "i")):
-            main_title = key in (ending, norm("Биринчи бўлим бошлиғи"))
-            return report_position_rank(family), 0 if main_title else 1
+            return report_position_rank(family), 0 if key == ending else 1
     return report_position_rank(title), 0
 
 
