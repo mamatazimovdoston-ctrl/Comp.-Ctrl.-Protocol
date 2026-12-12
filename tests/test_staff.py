@@ -449,3 +449,25 @@ def test_reports_open_as_images_and_download_selected_report(tmp_path, monkeypat
         assert [item.data for item in replies if not isinstance(item, str)] == [b"photo", b"png", b"pdf", b"photo"]
 
     asyncio.run(run())
+
+
+def test_import_recovers_duplicate_rate_that_shifted_employee_fields():
+    active, _ = records()
+    active |= {"gender": "Эркак", "nationality": "Ўзбек", "rank": "Даражаси йўқ", "card": "ЙЎҚ"}
+    book = load_workbook(BytesIO(data.export_xlsx([active], [])))
+    sheet = book.active
+    for column in range(19, 10, -1):
+        sheet.cell(8, column).value = sheet.cell(8, column - 1).value
+    sheet["K8"] = sheet["J8"].value
+    stream = BytesIO()
+    book.save(stream)
+
+    rows, issues, invalid, _ = data.read_import(stream.getvalue(), [], [])
+    assert not issues and invalid == 0
+    assert rows == [active]
+    assert data.read_import(stream.getvalue(), [], rows)[:3] == ([], [], 0)
+
+    sheet["K8"] = 0.5
+    stream = BytesIO()
+    book.save(stream)
+    assert data.read_import(stream.getvalue(), [], [])[2] == 1

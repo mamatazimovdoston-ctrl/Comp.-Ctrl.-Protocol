@@ -435,7 +435,33 @@ class StaffStore:
 APPROVABLE_FIELDS = {"position", "kind", "gender", "nationality", "education", "rank", "agency", "attestation"}
 
 
+def realign_duplicated_rate(raw):
+    """Repair a second rate value that shifted the fields from gender through card."""
+    if not raw.get("gender") or not raw.get("rate") or not raw.get("education"):
+        return raw
+    if norm(raw.get("nationality")) not in {norm(value) for value in CATALOG["gender"]}:
+        return raw
+    if norm(raw.get("birth")) not in {norm(value) for value in CATALOG["nationality"]}:
+        return raw
+    if norm(raw.get("card_end")) not in {norm(value) for value in CATALOG["card"]}:
+        return raw
+    try:
+        rate = clean_value("rate", "choice", raw["rate"], raw, ())
+        duplicate = clean_value("rate", "choice", raw["gender"], raw, ())
+        clean_value("birth", "date", raw["education"], raw, ())
+    except ValueError:
+        return raw
+    if rate != duplicate or vacant({"rate": rate}):
+        return raw
+
+    shifted = ("gender", "nationality", "birth", "education", "rank", "rank_date", "agency", "card", "card_end")
+    corrected = raw | {target: raw.get(source) for target, source in zip(shifted, shifted[1:])}
+    corrected.pop("card_end", None)
+    return corrected
+
+
 def parse_record(raw, custom, allow_original=False, positions=()):
+    raw = realign_duplicated_rate(raw)
     # Some rows in the source put the card's yes/no flag one column to the right.
     misplaced_card = norm(raw.get("card_end")) in {norm(value) for value in CATALOG["card"]}
     if not raw.get("card") and misplaced_card:
