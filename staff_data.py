@@ -949,7 +949,9 @@ def add_rank_reminders(roster, script):
     issue = label("Даража бериш керак")
     promote = label("Даражани кўтариш керак")
     check_appointment = label("Лавозимга ўтказилган санани текширинг")
-    check_rank_date = label("Даража берилган санани текширинг")
+    check_rank_date = label("Санани текширинг")
+    missing_rank_date = label("Даража берилган сана киритилмаган")
+    invalid_rank_date = label("Даража берилган сана нотўғри")
     days_label = label("Ҳозирги лавозимда ")
     prepare_reminder_column(roster, 25, convert(RANK_REMINDER_TITLE, script))
     reminder_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
@@ -967,7 +969,8 @@ def add_rank_reminders(roster, script):
                             f'&" "&{label("кун")},{check_appointment})')
         promotion = f'{promote}&CHAR(10)&{next_rank}&" · "&{days_in_position}'
         valid_issued = f"IFERROR(AND(ISNUMBER({issued}),{issued}>0,{issued}<=$C$5),FALSE)"
-        due = f'IF({valid_issued},IF($C$5>=EDATE({issued},30),{promotion},""),{check_rank_date})'
+        date_warning = f'{check_rank_date}&CHAR(10)&IF({issued}="",{missing_rank_date},{invalid_rank_date})'
+        due = f'IF({valid_issued},IF($C$5>=EDATE({issued},30),{promotion},""),{date_warning})'
         reminder = roster[f"Y{row}"]
         reminder.value = (f'=IF({eligible},IF({current}={no_rank},{issue}&CHAR(10)&{third},'
                           f'IF({can_promote},{due},"")),"")')
@@ -979,7 +982,7 @@ def add_rank_reminders(roster, script):
         formula=[f"OR(LEFT(Y8,LEN({issue}))={issue},LEFT(Y8,LEN({promote}))={promote})"],
         font=red, fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
     roster.conditional_formatting.add(area, FormulaRule(
-        formula=[f"Y8={check_rank_date}"], font=Font(bold=True, color="795506"),
+        formula=[f"LEFT(Y8,LEN({check_rank_date}))={check_rank_date}"], font=Font(bold=True, color="795506"),
         fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
 
 
