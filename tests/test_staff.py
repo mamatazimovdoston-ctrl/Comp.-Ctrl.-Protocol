@@ -664,7 +664,8 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert register.column_dimensions["Y"].hidden and register["Y8"].protection.locked
     assert not register.protection.formatColumns
     assert "$A$1:$V$" in register.print_area
-    assert "EDATE(MAX(I8,P8),36)" in register["Y8"].value
+    assert "(INT($C$5)-INT(I8)+1)" in register["Y8"].value
+    assert "EDATE" not in register["Y8"].value and "P8" not in register["Y8"].value
     assert "Daraja berish kerak" in register["Y8"].value
     assert "Devonxona mudiri" in register["Y8"].value and "Malaka hayʼati kotibi" in register["Y8"].value
     assert "CHAR(10)" in register["Y8"].value and register["Y8"].alignment.wrap_text

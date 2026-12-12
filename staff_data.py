@@ -933,10 +933,9 @@ def add_rank_reminders(roster, script):
     regional_court = label("Самарқанд В.С")
     first, second, third = [label(f"{grade}-даражали юрист") for grade in (1, 2, 3)]
     issue = label("Даража бериш керак")
-    promote = label("Кўтариш муддати келди")
-    check_date = label("Санани текширинг")
-    today_label = label("бугун")
-    days_label = label(" кун ўтди")
+    promote = label("Даражани кўтариш керак")
+    check_date = label("Лавозимга ўтказилган санани текширинг")
+    days_label = label("Ҳозирги лавозимда ")
     header = put_value(roster, 6, 25, convert(RANK_REMINDER_TITLE, script))
     header._style = copy(roster["V6"]._style)
     header.protection = copy(roster["X8"].protection)
@@ -952,30 +951,23 @@ def add_rank_reminders(roster, script):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,G{row}={management},F{row}<>{archive},'
                     f'OR(N{row}={education[0]},N{row}={education[1]}),V{row}={fit})')
         current = f"O{row}"
-        issued = f"P{row}"
         appointed = f"I{row}"
-        due = f"EDATE(MAX({appointed},{issued}),36)"
         uncapped = f"AND(F{row}<>{registry_head},F{row}<>{qualification_secretary})"
         can_promote = f"AND(C{row}={regional_court},OR({current}={third},AND({current}={second},{uncapped})))"
         next_rank = f"IF({current}={third},{second},{first})"
-        overdue = f'IF($C$5={due},{today_label},($C$5-{due})&{days_label})'
-        elevated = f'{promote}&CHAR(10)&{next_rank}&" · "&{overdue}'
-        valid_dates = ",".join(f"ISNUMBER({cell}),{cell}>0,{cell}<=$C$5" for cell in (appointed, issued))
-        deadline = f'IF(IFERROR(AND({valid_dates}),FALSE),IF($C$5>={due},{elevated},""),{check_date})'
+        valid_date = f"IFERROR(AND(ISNUMBER({appointed}),{appointed}>0,{appointed}<=$C$5),FALSE)"
+        days_in_position = f'IF({valid_date},{days_label}&(INT($C$5)-INT({appointed})+1)&" "&{label("кун")},{check_date})'
+        promotion = f'{promote}&CHAR(10)&{next_rank}&" · "&{days_in_position}'
         reminder = roster[f"Y{row}"]
         reminder.value = (f'=IF({eligible},IF({current}={no_rank},{issue}&CHAR(10)&{third},'
-                          f'IF({can_promote},{deadline},"")),"")')
+                          f'IF({can_promote},{promotion},"")),"")')
         reminder.alignment = reminder_alignment
 
     area = f"Y8:Y{REGISTER_LAST_ROW}"
     red = Font(bold=True, color="9C1726")
-    yellow = Font(bold=True, color="795506")
     roster.conditional_formatting.add(area, FormulaRule(
         formula=[f"OR(LEFT(Y8,LEN({issue}))={issue},LEFT(Y8,LEN({promote}))={promote})"],
         font=red, fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
-    roster.conditional_formatting.add(area, FormulaRule(
-        formula=[f"Y8={check_date}"], font=yellow,
-        fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
 
 
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
