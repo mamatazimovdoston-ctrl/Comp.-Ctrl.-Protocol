@@ -792,6 +792,7 @@ def localize_workbook(book, script, layout=None):
 
 
 def template_book(records, custom, report, filters, positions):
+    positions = tuple(positions)
     book = load_workbook(TEMPLATE, keep_links=False)
     roster = book.worksheets[0]
     lookup = book["база"]
@@ -860,7 +861,7 @@ def template_book(records, custom, report, filters, positions):
         key = (norm(vacancy[f"A{row}"].value), norm(court_cell.value))
         if key in courts:
             court_cell.value = courts[key]
-    apply_position_layout(book, records, norm, report_position_rank, roster_position_rank)
+    apply_position_layout(book, records, norm, report_position_rank, roster_position_rank, positions)
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active

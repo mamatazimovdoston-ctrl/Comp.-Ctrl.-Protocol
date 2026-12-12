@@ -574,3 +574,25 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
     assert store.import_rows([old_copy, incoming[0]]) == 0
     assert store.import_rows(incoming) == 1
     assert len(store.records()) == 2
+
+
+def test_approved_position_automatically_has_staff_columns_and_counts_vacancies(tmp_path):
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    active, vacant = records()
+    title = "Янги штат мутахассиси"
+    store.add_position(title)
+    binary = data.export_xlsx([active], [], positions=store.positions())
+    book = load_workbook(BytesIO(binary))
+    for sheet in book.worksheets[1:3]:
+        header = next(cell for cell in sheet[5] if cell.value == title)
+        assert not sheet.column_dimensions[header.column_letter].hidden
+        assert "COUNTIFS" in sheet.cell(7, header.column).value
+    assert all(title not in [cell.value for cell in book.worksheets[i][5]] for i in (7, 8))
+
+    binary = data.export_xlsx([active, vacant | {"position": title, "court": "Самарқанд ш.с"}],
+                              [], positions=store.positions())
+    book = load_workbook(BytesIO(binary))
+    for i in (7, 8):
+        sheet = book.worksheets[i]
+        header = next(cell for cell in sheet[5] if cell.value == title)
+        assert not sheet.column_dimensions[header.column_letter].hidden

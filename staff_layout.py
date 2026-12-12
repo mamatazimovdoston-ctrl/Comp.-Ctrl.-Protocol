@@ -117,7 +117,7 @@ def place_position_columns(tab, start, stride, bottom, groups, rank):
             cell.value = remap_formula(cell.value, tab, mapping)
 
 
-def apply_position_layout(book, records, norm, report_rank, regional_rank):
+def apply_position_layout(book, records, norm, report_rank, regional_rank, approved_positions=()):
     lookup = book["база"]
     lookup_rows = {norm(c.value): c.row for c in lookup["G"] if c.row >= 5 and c.value}
     for index, tab in enumerate(book.worksheets[1:9], 1):
@@ -142,9 +142,11 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank):
         widths = column_widths(tab)
         populated = {norm(r.get("position")): r.get("position") for rows in relevant.values() for r in rows
                      if r.get("position")}
-        specialist = norm("АКТ Бош мутахассиси")
-        if index in (1, 2) and specialist in lookup_rows:
-            populated.setdefault(specialist, lookup.cell(lookup_rows[specialist], 7).value)
+        if index in (1, 2):
+            for title in approved_positions:
+                key = norm(title)
+                if key in lookup_rows:
+                    populated.setdefault(key, lookup.cell(lookup_rows[key], 7).value)
         covered = set()
         other_column = last_col if index != 2 else None
         dynamic = []
