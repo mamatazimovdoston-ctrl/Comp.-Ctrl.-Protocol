@@ -271,8 +271,13 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register.auto_filter.ref == template.worksheets[0].auto_filter.ref
     assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
-    assert all(set(tab.merged_cells.ranges) == set(original.merged_cells.ranges)
-               for i, (tab, original) in enumerate(zip(book, template)) if i != 2)
+    for i, (tab, original) in enumerate(zip(book, template)):
+        if i == 2:
+            continue
+        expected = {str(region) for region in original.merged_cells.ranges}
+        if i == 0:
+            expected.add("AA6:AC6")
+        assert {str(region) for region in tab.merged_cells.ranges} == expected
     assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
     assert book["Ёши"]["F6"].data_type == "f"
     assert book.calculation.calcMode == "auto"
@@ -673,6 +678,7 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "Daraja berish kerak" in register["Y8"].value
     assert "Devonxona mudiri" in register["Y8"].value and "Malaka hayʼati kotibi" in register["Y8"].value
     assert "CHAR(10)" in register["Y8"].value and register["Y8"].alignment.wrap_text
+    assert register["U8"].value is None
     assert register["Z6"].value == "Attestatsiyadan o‘tish muddati kelganlar"
     assert register.column_dimensions["Z"].hidden and register["Z8"].protection.locked
     assert register["Z8"].alignment.wrap_text and "'база'!" in register["Z8"].value
