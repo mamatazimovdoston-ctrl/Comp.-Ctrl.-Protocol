@@ -225,7 +225,7 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
                     parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in cols)
                     tab.cell(row, other_column + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
         place_position_columns(tab, start, stride, last + (2 if stride == 4 else 1), group_names, rank)
-        if stride == 4:
+        if index == 2:
             for cell in tab[6][2:]:
                 if isinstance(cell.value, (int, float)) or cell.data_type == "f":
                     cell.number_format = "General"
