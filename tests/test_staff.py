@@ -380,8 +380,9 @@ def test_position_reports_follow_roster_order():
     book = load_workbook(BytesIO(binary))
     for index in (1, 2, 7, 8):
         tab = book.worksheets[index]
+        expected = titles[1:] if index != 1 else ("Бўлим бошлиғи", *titles[2:])
         columns = [next(cell.column for cell in tab[5] if cell.value == title)
-                   for title in titles[1:]]
+                   for title in expected]
         assert columns == sorted(columns)
         row = {1: 10, 2: 7, 7: 7, 8: 7}[index]
         for col in columns:
@@ -490,10 +491,14 @@ def test_staff_count_and_vacancy_columns_follow_custom_report_order():
                                 (7, "Кадр Бош консультант", 11),
                                 (8, "Кадр Бош консультант", 43)):
         sheet = book.worksheets[index]
+        expected = (first, *titles)
+        if index == 1:
+            expected = ("Бўлим бошлиғи", first, titles[4], titles[0], *titles[2:4], *titles[5:])
+        ranks = [data.norm(name) for name in expected]
         visible = [cell for cell in sheet[5] if isinstance(cell.value, str)
                    and not sheet.column_dimensions[cell.column_letter].hidden
-                   and data.norm(cell.value) in {data.norm(name) for name in (first, *titles)}]
-        assert [data.norm(cell.value) for cell in visible] == [data.norm(name) for name in (first, *titles)]
+                   and data.norm(cell.value) in ranks]
+        assert [data.norm(cell.value) for cell in visible] == ranks
         assert all(sheet.cell(total, cell.column).data_type == "f" for cell in visible)
 
 

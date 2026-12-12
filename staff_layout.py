@@ -129,7 +129,15 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank):
             tab.row_dimensions[row].hidden = not matching
         if not grid:
             continue
-        rank = regional_rank if index == 2 else report_rank
+        heads = norm("Бўлим бошлиғи")
+        first_positions = {heads: 0, norm("Бош консультант"): 1, norm("Бош мутахассис"): 2}
+
+        def rank(title):
+            if index == 1:
+                name = norm(title)
+                priority = first_positions.get(name, 2 if report_rank(title) == report_rank("Бош мутахассис") else 3)
+                return priority, report_rank(title)
+            return 0, (regional_rank if index == 2 else report_rank)(title)
         _, _, start, last_col, stride = grid
         widths = column_widths(tab)
         populated = {norm(r.get("position")): r.get("position") for rows in relevant.values() for r in rows
@@ -144,17 +152,26 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank):
             formula = tab.cell(first, col).value or ""
             keys = {norm(lookup[f"G{n}"].value) for n in re.findall(r"база!\$G\$(\d+)", str(formula))}
             header = norm(tab.cell(5, col).value)
-            if header in populated and header not in keys and header in lookup_rows:
+            extra_keys = {header} if header in populated and header in lookup_rows else set()
+            grouped_heads = index == 1 and header == heads
+            if grouped_heads:
+                extra_keys.update(key for key in lookup_rows if key.endswith(heads))
+            extra_keys -= keys
+            if extra_keys:
                 for row in range(first, last + 1):
                     for offset in range(stride):
                         cell = tab.cell(row, col + offset)
-                        addition = position_count_formula(index, row, col + offset, lookup_rows[header])
-                        cell.value = (cell.value or "=0") + "+" + addition
-                keys.add(header)
+                        additions = [position_count_formula(index, row, col + offset, lookup_rows[key])
+                                     for key in sorted(extra_keys)]
+                        cell.value = "+".join([cell.value or "=0", *additions])
+                keys.update(extra_keys)
             covered.update(keys)
             header_title = tab.cell(5, col).value or ""
             visible_titles = [populated[key] for key in keys if key in populated]
-            group_names[col] = min(visible_titles, key=rank) if visible_titles else header_title
+            if index == 1 and header in first_positions:
+                group_names[col] = header_title
+            else:
+                group_names[col] = min(visible_titles, key=rank) if visible_titles else header_title
             for offset in range(stride):
                 hide_column(tab, col + offset, widths, not keys.intersection(populated))
         for key, title in populated.items():
