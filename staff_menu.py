@@ -370,7 +370,7 @@ class StaffMenu:
         updates = sum(record is not None for record in replacements.values())
         duplicates = len(replacements) - updates
         unchanged = len(valid) - len(rows) - updates
-        information = f"Yangi yozuv: {len(rows)}\nLavozimi yangilanadi: {updates}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
+        information = f"Yangi yozuv: {len(rows)}\nMavjud yozuv yangilanadi: {updates}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
         known_positions = {data.norm(title) for title in (*data.CATALOG["position"], *positions)}
         new_titles = list(dict.fromkeys(display(record["position"]) for record in rows
                                         if data.norm(record["position"]) not in known_positions))

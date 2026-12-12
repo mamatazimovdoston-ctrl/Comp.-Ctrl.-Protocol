@@ -18,7 +18,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from copy import copy
 from secrets import token_urlsafe
-from openpyxl.utils.cell import column_index_from_string
+from openpyxl.utils.cell import column_index_from_string, quote_sheetname
 from staff_layout import apply_position_layout, column_widths, hide_column, make_regional_report_live
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.workbook.protection import WorkbookProtection
@@ -51,6 +51,14 @@ FIELDS = [
     ("attested", "Attestatsiya sanasi", "Аттестациядан ўтган сана", "date"),
     ("attestation", "Attestatsiya natijasi", "Аттестация натижаси", "choice"),
 ]
+PRIOR_SERVICE_FIELDS = [
+    ("prior_court_days", "Avvalgi sud staji (kun)", "Аввалги суд стажи (кун)", "whole"),
+    ("prior_court_months", "Avvalgi sud staji (oy)", "Аввалги суд стажи (ой)", "whole"),
+    ("prior_court_years", "Avvalgi sud staji (yil)", "Аввалги суд стажи (йил)", "whole"),
+]
+PRIOR_SERVICE_KEYS = {field[0] for field in PRIOR_SERVICE_FIELDS}
+PRIOR_SERVICE_TITLE = "Аввал суд тизимида ишлаган стажи"
+PRIOR_SERVICE_UNITS = ("Кун", "Ой", "Йил")
 CATALOG = json.loads(Path(__file__).with_name("staff_catalog.json").read_text(encoding="utf-8"))
 CORE = {"region", "court", "specialty", "position", "rate"}
 RANK_REMINDER_TITLE = "Мансаб даражаси бериш муддати келганлар"
@@ -65,7 +73,7 @@ REPORTS = [
     ("Вакант", "Vakant", ("specialty", "position")),
     ("Вакант (2)", "Vakant (2)", ("region", "court", "specialty", "position")),
 ]
-LABELS = {key: title for key, title, _, _ in FIELDS} | {"age_group": "Yosh guruhi"}
+LABELS = {key: title for key, title, _, _ in FIELDS + PRIOR_SERVICE_FIELDS} | {"age_group": "Yosh guruhi"}
 ALIASES = {
     "name": ("Ф.И.О.", "ФИО", "Фамилия имя отчество", "FISH", "FIO"),
     "birth": ("Дата рождения", "Tug‘ilgan sanasi"),
@@ -233,7 +241,7 @@ def vacant(record):
 
 
 def fields(custom):
-    return FIELDS + [(item["key"], item["label"], item["label"], item["type"]) for item in custom]
+    return FIELDS + PRIOR_SERVICE_FIELDS + [(item["key"], item["label"], item["label"], item["type"]) for item in custom]
 
 
 def options(key, record, custom, positions=()):
@@ -283,6 +291,14 @@ def clean_value(key, kind, raw, record, custom, positions=()):
             except ValueError:
                 pass
         raise ValueError("sanani KK.OO.YYYY shaklida yozing")
+    if kind == "whole":
+        try:
+            number = Decimal(str(raw).strip().replace(",", "."))
+            if number.is_finite() and 0 <= number < 10**9 and number == number.to_integral_value():
+                return int(number)
+        except InvalidOperation:
+            pass
+        raise ValueError("0 yoki musbat butun son kiriting")
     if kind == "number":
         try:
             number = Decimal(str(raw).strip().replace(",", "."))
@@ -339,7 +355,7 @@ def akt_assignment(record):
 
 
 def import_changes(rows, existing):
-    """Recognize an unambiguous AKT title correction."""
+    """Plan staff additions, known title corrections, and prior service updates."""
     rows = tuple(rows)
     incoming = Counter((akt_assignment(record), record.get("position")) for record in rows
                        if record.get("position") in (AKT_CONSULTANT, AKT_SPECIALIST) and not vacant(record))
@@ -363,6 +379,28 @@ def import_changes(rows, existing):
                 continue
             replacements[old_index] = None if new_rows else record
             handled.add(index)
+
+    def without_service(record):
+        return identity({key: value for key, value in record.items() if key not in PRIOR_SERVICE_KEYS})
+
+    incoming_assignments = Counter(without_service(record) for record in rows if not vacant(record))
+    saved_assignments = {}
+    for index, record in enumerate(existing):
+        if index not in replacements and not vacant(record):
+            saved_assignments.setdefault(without_service(record), []).append(index)
+    for index, record in enumerate(rows):
+        if index in handled or vacant(record):
+            continue
+        key = without_service(record)
+        saved = saved_assignments.get(key, [])
+        if incoming_assignments[key] != 1 or len(saved) != 1:
+            continue
+        old_index = saved[0]
+        data = {field: record[field] for field in PRIOR_SERVICE_KEYS if field in record}
+        refreshed = existing[old_index] | data
+        if refreshed != existing[old_index]:
+            replacements[old_index] = refreshed
+        handled.add(index)
 
     updated = [replacements.get(index, record) for index, record in enumerate(existing)]
     outstanding = (record for index, record in enumerate(rows) if index not in handled)
@@ -618,7 +656,8 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
             lookup[norm(label)] = key
             for script in ("latin", "cyrillic", "new_latin"):
                 lookup.setdefault(norm(convert(label, script)), key)
-    report_only_headers = {"", "n", "no", "yoshi", "yosh", norm(RANK_REMINDER_TITLE), norm(ATTESTATION_REMINDER_TITLE)}
+    report_only_headers = {"", "n", "no", "yoshi", "yosh", norm(RANK_REMINDER_TITLE), norm(ATTESTATION_REMINDER_TITLE),
+                           norm(PRIOR_SERVICE_TITLE)}
     try:
         candidates = [s for s in workbook if norm(s.title) in {"royxat", "list", "spisok", "xodimlar"}]
         best = None
@@ -642,12 +681,18 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
         if not best or not CORE <= best[2].keys():
             raise ValueError("Excelda hudud, sud, ixtisoslik, lavozim va stavka ustunlari topilmadi")
         sheet, header, mapped, unknown = best
+        data_start = header + 1
+        if norm(sheet.cell(header, 27).value) == norm(PRIOR_SERVICE_TITLE):
+            units = [norm(sheet.cell(header + 1, col).value) for col in (27, 28, 29)]
+            if units == [norm(unit) for unit in PRIOR_SERVICE_UNITS]:
+                mapped.update({field[0]: index for index, field in enumerate(PRIOR_SERVICE_FIELDS, 26)})
+                data_start += 1
         rows, issues = [], []
         error_count = 0
         available = Counter(identity(record) for record in existing)
         occurrences = Counter()
         positions = list(positions)
-        for number, row in enumerate(sheet.iter_rows(min_row=header + 1, max_col=max(mapped.values()) + 1, values_only=True), header + 1):
+        for number, row in enumerate(sheet.iter_rows(min_row=data_start, max_col=max(mapped.values()) + 1, values_only=True), data_start):
             present = [(index, row[index]) for index in mapped.values() if row[index] not in ("", None)]
             if not present or all(str(value).strip() == "-" for _, value in present):
                 continue
@@ -782,7 +827,7 @@ def header_style(sheet, number):
 
 TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
 REGISTER_LAST_ROW = 5040
-FIRST_CUSTOM_COLUMN = 27
+FIRST_CUSTOM_COLUMN = 30
 
 
 def put_value(sheet, row, column, value):
@@ -900,6 +945,8 @@ def template_book(records, custom, report, filters, positions):
             if key == "rate" and value and not vacant(record):
                 value = float(value)
             put_value(roster, row, column, value)
+        for column, field in enumerate(PRIOR_SERVICE_FIELDS, 27):
+            put_value(roster, row, column, record.get(field[0]))
         for column, item in enumerate(custom, FIRST_CUSTOM_COLUMN):
             put_value(roster, row, column, record.get(item["key"]))
 
@@ -998,8 +1045,30 @@ def calendar_elapsed_formula(start, end, label):
             f'&IF({days}>0,{days}&{label(" кун")},""))')
 
 
-def add_attestation_reminders(roster, script):
-    """Show only due initial and repeat attestations in the hidden Z column."""
+def add_prior_service_columns(roster, script):
+    roster.merge_cells("AA6:AC6")
+    header = put_value(roster, 6, 27, convert(PRIOR_SERVICE_TITLE, script))
+    header._style = copy(roster["V6"]._style)
+    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    validation = DataValidation(type="whole", operator="greaterThanOrEqual", formula1="0",
+                                allow_blank=True, showErrorMessage=True)
+    roster.add_data_validation(validation)
+    editable_style = copy(roster["J8"]._style)
+    for column, unit in enumerate(PRIOR_SERVICE_UNITS, 27):
+        letter = get_column_letter(column)
+        dimension = roster.column_dimensions[letter]
+        dimension.min = dimension.max = column
+        dimension.width = 12
+        put_value(roster, 7, column, convert(unit, script))._style = copy(roster["V7"]._style)
+        validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
+        for row in range(8, REGISTER_LAST_ROW + 1):
+            cell = roster.cell(row, column)
+            cell._style = editable_style
+            cell.number_format = "0"
+
+
+def add_attestation_reminders(roster, lookup, script):
+    """Show due attestations and guidance for the first six months."""
     def label(value):
         return '"' + convert(value, script).replace('"', '""') + '"'
 
@@ -1012,29 +1081,61 @@ def add_attestation_reminders(roster, script):
     repeat = label("Қайта аттестациядан ўтиш керак")
     due_today = label("Муддат бугун келди")
     overdue_label = label(" ўтди")
+    early = label("6 ой ҳали тўлмаган")
+    by_application = label("Ариза асосида ўтиши мумкин")
+    in_role = label("Ҳозирги лавозимда ")
+    service_label = label("Аввалги суд стажи ")
+    deadline_label = label("Муддат ")
+    fills_label = label(" да тўлади")
+    zero_days = label("0 кун")
     prepare_reminder_column(roster, 26, convert(ATTESTATION_REMINDER_TITLE, script))
     alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    roster_ref = quote_sheetname(roster.title)
+    lookup_ref = quote_sheetname(lookup.title)
+    deadline_column = get_column_letter(251)
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,'
                     f'OR(G{row}={management},AND(G{row}={technical},F{row}={archivist})))')
         no_attestation = f'U{row}=""'
         repeat_soon = f'OR(V{row}={conditional},V{row}={unfit})'
-        start = f'IF({no_attestation},I{row},U{row})'
-        months = f'IF(OR({no_attestation},{repeat_soon}),6,36)'
-        due = f'EDATE({start},{months})'
+        source_date = f'IF({roster_ref}!U{row}="",{roster_ref}!I{row},{roster_ref}!U{row})'
+        retry = f'OR({roster_ref}!V{row}={conditional},{roster_ref}!V{row}={unfit})'
+        months = f'IF(OR({roster_ref}!U{row}="",{retry}),6,36)'
+        date_cell = f"{deadline_column}{row}"
+        lookup[date_cell] = (f'=IFERROR(IF(AND(ISNUMBER({source_date}),{source_date}>0,'
+                             f'{source_date}<={roster_ref}!$C$5),EDATE({source_date},{months}),0),0)')
+        due = f"{lookup_ref}!{date_cell}"
         status = f'IF({no_attestation},{initial},{repeat})'
         overdue = calendar_elapsed_formula(due, "INT($C$5)", label)
         elapsed = f'IF(INT($C$5)={due},{due_today},{overdue}&{overdue_label})'
         source = (f'IF({no_attestation},"I "&{label("санаси + 6 ой")},'
                   f'"U "&IF({repeat_soon},{label("санаси + 6 ой")},{label("санаси + 3 йил")}))')
-        valid = f'IFERROR(AND(ISNUMBER({start}),{start}>0,INT($C$5)>={due}),FALSE)'
+        today = "INT($C$5)"
+        valid_service = [f'OR({col}{row}="",AND(ISNUMBER({col}{row}),{col}{row}>=0,{col}{row}=INT({col}{row})))'
+                         for col in ("AA", "AB", "AC")]
+        prior_service = f'IFERROR(AND(SUM(AA{row}:AC{row})>0,{",".join(valid_service)}),FALSE)'
+        parts = [f'IF({col}{row}>0,{col}{row}&{label(unit)},"")'
+                 for col, unit in (("AC", " йил "), ("AB", " ой "), ("AA", " кун"))]
+        formatted_service = f'TRIM({"&".join(parts)})'
+        time_in_role = calendar_elapsed_formula(f"I{row}", today, label)
+        worked = f'{in_role}&IF({today}=INT(I{row}),{zero_days},{time_in_role})'
+        early_note = (f'IF({prior_service},{by_application},{early})&CHAR(10)&{worked}&" · "&'
+                      f'IF({prior_service},{service_label}&{formatted_service},'
+                      f'{deadline_label}&TEXT({due},"dd.mm.yyyy")&{fills_label})')
+        reached = f'{status}&CHAR(10)&{elapsed}&" · "&{source}'
         reminder = roster[f"Z{row}"]
-        reminder.value = f'=IF(AND({eligible},{valid}),{status}&CHAR(10)&{elapsed}&" · "&{source},"")'
+        reminder.value = (f'=IF(AND({eligible},{due}>0),'
+                          f'IF({today}>={due},{reached},IF({no_attestation},{early_note},"")),"")')
         reminder.alignment = alignment
 
     roster.conditional_formatting.add(f"Z8:Z{REGISTER_LAST_ROW}", FormulaRule(
-        formula=['Z8<>""'], font=Font(bold=True, color="9C1726"),
+        formula=[f"OR(LEFT(Z8,LEN({initial}))={initial},LEFT(Z8,LEN({repeat}))={repeat})"],
+        font=Font(bold=True, color="9C1726"),
         fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
+    roster.conditional_formatting.add(f"Z8:Z{REGISTER_LAST_ROW}", FormulaRule(
+        formula=[f"OR(LEFT(Z8,LEN({early}))={early},LEFT(Z8,LEN({by_application}))={by_application})"],
+        font=Font(bold=True, color="795506"),
+        fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
 
 
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
@@ -1050,8 +1151,9 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and not print_report:
         add_rank_reminders(book.worksheets[0], script or "cyrillic")
-        add_attestation_reminders(book.worksheets[0], script or "cyrillic")
+        add_prior_service_columns(book.worksheets[0], script or "cyrillic")
         lookup = book.worksheets[-1]
+        add_attestation_reminders(book.worksheets[0], lookup, script or "cyrillic")
         _, position_range = next(book.defined_names["лавозим"].destinations)
         position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
         script_name = script or "cyrillic"

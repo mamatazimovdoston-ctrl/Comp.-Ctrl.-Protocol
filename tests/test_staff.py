@@ -658,7 +658,8 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     active, _ = records()
     custom = [{"key": "schedule", "label": "Smena", "type": "choice", "choices": ["Kunduz"], "required": False}]
     active |= {"rank": "Даражаси йўқ", "attestation": "Лойиқ", "schedule": "Kunduz"}
-    ref = data.export_xlsx([active], custom, script="latin")
+    with_service = active | {"prior_court_days": 0, "prior_court_months": 8, "prior_court_years": 1}
+    ref = data.export_xlsx([with_service], custom, script="latin")
     register = load_workbook(BytesIO(ref)).active
     assert register["Y6"].value == "Mansab darajasi berish muddati kelganlar"
     assert register.column_dimensions["Y"].hidden and register["Y8"].protection.locked
@@ -674,9 +675,14 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "CHAR(10)" in register["Y8"].value and register["Y8"].alignment.wrap_text
     assert register["Z6"].value == "Attestatsiyadan o‘tish muddati kelganlar"
     assert register.column_dimensions["Z"].hidden and register["Z8"].protection.locked
-    assert register["Z8"].alignment.wrap_text and "EDATE" in register["Z8"].value
+    assert register["Z8"].alignment.wrap_text and "'база'!" in register["Z8"].value
     assert all(f'" {unit}' in register["Z8"].value for unit in ("yil", "oy", "kun"))
-    assert register["AA6"].value == "Smena" and register["AA8"].value == "Kunduz"
-    assert any("AA8" in rule for rule in register.data_validations.dataValidation)
-    parsed, issues, errors, _ = data.read_import(ref, custom, [])
-    assert not issues and not errors and parsed[0]["schedule"] == "Kunduz"
+    assert "AA6:AC6" in {str(region) for region in register.merged_cells.ranges}
+    assert [register.cell(7, col).value for col in range(27, 30)] == ["Kun", "Oy", "Yil"]
+    assert not register["AA8"].protection.locked
+    assert register["AD6"].value == "Smena" and register["AD8"].value == "Kunduz"
+    assert any("AD8" in rule for rule in register.data_validations.dataValidation)
+    parsed, issues, errors, unknown = data.read_import(ref, custom, [])
+    assert not issues and not errors and not unknown and parsed == [with_service]
+    assert data.import_changes(parsed, [active]) == ({0: with_service}, [])
+    assert data.import_changes([active], [with_service]) == ({}, [])
