@@ -71,6 +71,23 @@ def convert(text,script='latin'):
     if script=='latin':return latin
     if script=='cyrillic':
         return re.sub(r'[A-Za-z‘ʼ]+',lambda m:_lat_word(m.group()),normalize_apostrophes(text))
-    # Case-preserving digraph conversion; proper names remain recognizable.
+    return _new_latin(latin)
+
+
+def _new_latin(latin):
     replacements={'o‘':'ŏ','O‘':'Ŏ','g‘':'ğ','G‘':'Ğ','sh':'ş','Sh':'Ş','SH':'Ş','ch':'ç','Ch':'Ç','CH':'Ç'}
     return re.sub(r'[oOgG]‘|[sS][hH]|[cC][hH]',lambda m:replacements.get(m.group(),replacements.get(m.group().lower(),m.group())),latin)
+
+
+# In surnames and patronymics, older Latin spellings can omit y before these endings.
+_NAME_VOWEL_E = re.compile(r"(o‘|[aeiou])(e)(?=(?:v(?:a|ich|na)?|rov(?:a|ich|na)?)\b)", re.IGNORECASE)
+
+
+def convert_person_name(text, script="latin"):
+    """Transliterate a staff name and correct older Latin surname spellings."""
+    if script not in ("latin", "new_latin"):
+        return convert(text, script)
+    latin = to_latin(text)
+    latin = _NAME_VOWEL_E.sub(lambda match: match[1] + ("Y" if match[2].isupper() else "y") + match[2], latin)
+    latin = latin.replace("ʼ", "’")
+    return _new_latin(latin) if script == "new_latin" else latin

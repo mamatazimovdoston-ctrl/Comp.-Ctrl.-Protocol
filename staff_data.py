@@ -24,7 +24,7 @@ from openpyxl.workbook.protection import WorkbookProtection
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
-from transliteration import convert
+from transliteration import convert, convert_person_name
 
 # Excel's W column is blank. X holds the calculated age.
 FIELDS = [
@@ -280,7 +280,10 @@ def validate(record, custom):
 
 
 def identity(record):
-    return tuple(sorted((key, norm(value) if key == "name" else value) for key, value in record.items()))
+    return tuple(sorted(
+        (key, norm(convert_person_name(value or "")) if key == "name" else value)
+        for key, value in record.items()
+    ))
 
 
 def missing_rows(rows, existing):
@@ -717,11 +720,13 @@ def localize_workbook(book, script, layout=None):
             else match[0]), formula)
     for name in book.defined_names.values():
         name.attr_text = rewrite(name.attr_text)
+    roster = book.worksheets[0] if book.worksheets[0].title == "РЎЙХАТ" else None
     renamed_tabs = [(tab, rename[tab.title]) for tab in book if tab.title in rename]
     for tab in book:
         for cell in tab._cells.values():
             if cell.data_type == "s" and isinstance(cell.value, str):
-                cell.value = convert(cell.value, script)
+                converter = convert_person_name if tab is roster and cell.column == 5 and cell.row >= 8 else convert
+                cell.value = converter(cell.value, script)
                 cell.data_type = "s"
             elif cell.data_type == "f":
                 cell.value = rewrite(cell.value)
@@ -873,8 +878,9 @@ def import_audit_xlsx(audit, script, summaries=()):
     sheet.title = convert("Import tekshiruvi", script)
     append_literal(sheet, [convert(label, script) for label in
                            ("Excel qatori", "Xodim F.I.O.", "Sud", "Lavozim", "Stavka", "Holat")])
-    for number, *values in audit:
-        append_literal(sheet, [number, *[convert(value, script) for value in values]])
+    for number, name, *values in audit:
+        append_literal(sheet, [number, convert_person_name(name, script),
+                               *[convert(value, script) for value in values]])
     header_style(sheet, 1)
     sheet.column_dimensions["F"].width = 60
     summary = book.create_sheet(convert("Hisobotlar solishtiruvi", script), 0)

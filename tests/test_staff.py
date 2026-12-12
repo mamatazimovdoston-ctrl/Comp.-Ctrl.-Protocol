@@ -495,3 +495,36 @@ def test_staff_count_and_vacancy_columns_follow_custom_report_order():
                    and data.norm(cell.value) in {data.norm(name) for name in (first, *titles)}]
         assert [data.norm(cell.value) for cell in visible] == [data.norm(name) for name in (first, *titles)]
         assert all(sheet.cell(total, cell.column).data_type == "f" for cell in visible)
+
+
+def test_staff_exports_correct_name_transliteration_and_reimport():
+    active, _ = records()
+    examples = {
+        "Нуруллоевич Рузибоев Турсунболтаев": (
+            "Nurulloyevich Ruziboyev Tursunboltayev", "Nurulloyeviç Ruziboyev Tursunboltayev",
+        ),
+        "Набиев Худоеров Бобоев Оллуев": ("Nabiyev Xudoyerov Boboyev Olluyev",) * 2,
+        "Тўраев Ергашев Ёқубов Юсупов Якубов": (
+            "To‘rayev Yergashev Yoqubov Yusupov Yakubov",
+            "Tŏrayev Yergaşev Yoqubov Yusupov Yakubov",
+        ),
+        "Ҳайдаров Ўктамов Ғаниев Қодиров": (
+            "Haydarov O‘ktamov G‘aniyev Qodirov", "Haydarov Ŏktamov Ğaniyev Qodirov",
+        ),
+        "Ҳамидов Холиқов Жўраев Аъзамов Шарипов Чориев": (
+            "Hamidov Xoliqov Jo‘rayev A’zamov Sharipov Choriyev",
+            "Hamidov Xoliqov Jŏrayev A’zamov Şaripov Çoriyev",
+        ),
+        "NABIEV Xudoerov To‘raev Tursunboltaeva Olluev Ahmadievna Oleksii": (
+            "NABIYEV Xudoyerov To‘rayev Tursunboltayeva Olluyev Ahmadiyevna Oleksii",
+            "NABIYEV Xudoyerov Tŏrayev Tursunboltayeva Olluyev Ahmadiyevna Oleksii",
+        ),
+    }
+    rows = [active | {"name": name} for name in examples]
+    for index, script in enumerate(("latin", "new_latin")):
+        binary = data.export_xlsx(rows, [], script=script)
+        register = load_workbook(BytesIO(binary)).active
+        assert [register.cell(row, 5).value for row in range(8, 8 + len(rows))] == [
+            spelling[index] for spelling in examples.values()
+        ]
+        assert data.read_import(binary, [], rows)[:3] == ([], [], 0)
