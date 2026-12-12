@@ -333,7 +333,8 @@ def test_dynamic_positions_and_export_layout(tmp_path):
     assert tab.row_dimensions[7].hidden and not tab.row_dimensions[10].hidden
     assert not region.row_dimensions[7].hidden
     for sheet, row in [(tab, 10), (region, 7)]:
-        active_col = next(c for c in sheet[5] if c.value == "АКТ Бош мутахассиси")
+        title = "Бош мутахассис" if sheet is tab else "АКТ Бош мутахассиси"
+        active_col = next(c for c in sheet[5] if c.value == title)
         vacant_col = next(c for c in sheet[5] if c.value == "Катта мутахассис")
         assert "COUNTIFS" in sheet.cell(row, active_col.column + 3).value
         assert "COUNTIFS" in sheet.cell(row, vacant_col.column + 3).value
@@ -543,8 +544,8 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
     assert store.import_rows([employee, second_assignment]) == 2
     original_id = store.records()[0][0]
     workbook = load_workbook(BytesIO(data.export_xlsx([employee], [], positions=store.positions())))
-    for sheet in workbook.worksheets[1:3]:
-        header = next(cell for cell in sheet[5] if cell.value == "АКТ Бош мутахассиси")
+    for sheet, title in zip(workbook.worksheets[1:3], ("Бош мутахассис", "АКТ Бош мутахассиси")):
+        header = next(cell for cell in sheet[5] if cell.value == title)
         assert not sheet.column_dimensions[header.column_letter].hidden
     workbook.active["F8"] = "АКТ Бош мутахассиси"
     workbook.active["T8"] = "+998900000001"
@@ -564,8 +565,8 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
                    for key, total in data.calculate(rows, report))
     book = load_workbook(BytesIO(data.export_xlsx(rows, [], positions=store.positions())))
     assert any(book.active.cell(row, 6).value == "АКТ Бош мутахассиси" for row in (8, 9))
-    for sheet in book.worksheets[1:3]:
-        header = next(cell for cell in sheet[5] if cell.value == "АКТ Бош мутахассиси")
+    for sheet, title in zip(book.worksheets[1:3], ("Бош мутахассис", "АКТ Бош мутахассиси")):
+        header = next(cell for cell in sheet[5] if cell.value == title)
         assert not sheet.column_dimensions[header.column_letter].hidden
 
     # Older imports could already have stored both copies.

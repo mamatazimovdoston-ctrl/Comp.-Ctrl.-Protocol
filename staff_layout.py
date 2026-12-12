@@ -179,9 +179,17 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
                 group_names[col] = min(visible_titles, key=rank) if visible_titles else header_title
             for offset in range(stride):
                 hide_column(tab, col + offset, widths, not keys.intersection(populated))
-        for key, title in populated.items():
-            if key in covered or key == norm("Бошқа") or key not in lookup_rows:
-                continue
+        specialist_title = "Бош мутахассис"
+        specialist_suffixes = (norm(specialist_title), norm("Бош мутахассиси"))
+        specialist_keys = set()
+        if index == 1:
+            specialist_keys = {key for key in lookup_rows.keys() - covered if key.endswith(specialist_suffixes)}
+        excluded = covered | specialist_keys | {norm("Бошқа")}
+        groups = [(title, [lookup_rows[key]]) for key, title in populated.items()
+                  if key in lookup_rows and key not in excluded]
+        if specialist_keys.intersection(populated):
+            groups.append((specialist_title, [lookup_rows[key] for key in sorted(specialist_keys)]))
+        for title, lookup_indexes in groups:
             col = last_col + stride * (len(dynamic) + 1)
             dynamic.append(col)
             group_names[col] = title
@@ -198,7 +206,9 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
             for offset in range(stride):
                 letter = get_column_letter(col + offset)
                 for row in range(first, last + 1):
-                    tab.cell(row, col + offset).value = "=" + position_count_formula(index, row, col + offset, lookup_rows[key])
+                    tab.cell(row, col + offset).value = "=" + "+".join(
+                        position_count_formula(index, row, col + offset, lookup_row) for lookup_row in lookup_indexes
+                    )
                 tab.cell(last + 1, col + offset).value = f"=SUM({letter}{first}:{letter}{last})"
             if stride == 4:
                 tab.merge_cells(start_row=last + 2, end_row=last + 2, start_column=col, end_column=col + 3)
