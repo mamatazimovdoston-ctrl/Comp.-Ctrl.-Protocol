@@ -229,8 +229,7 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
 
 def make_regional_report_live(sheet, roster, lookup, position_cells, regional_rank, last_row):
     """Pack positions with staff or vacancies into the leftmost report columns."""
-    from openpyxl.formatting.rule import FormulaRule
-    from openpyxl.styles import Alignment, Border, PatternFill, Side
+    from openpyxl.styles import Alignment
     from openpyxl.utils.cell import quote_sheetname
 
     ranks = sorted(position_cells, key=lambda cell: regional_rank(cell.value))
@@ -272,10 +271,6 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
     active_positions = f"${helper}$1:${helper}${len(ranks)}"
     position_rows = f"${lookup_index}$1:${lookup_index}${len(ranks)}"
 
-    # The slot columns must stay available for future edits. Their unused cells are visually blank.
-    blank_fill = PatternFill("solid", fgColor="FFFFFF")
-    white = Side(style="thin", color="FFFFFF")
-    blank_border = Border(left=white, right=white, top=white, bottom=white)
     for slot in range(1, len(ranks) + 1):
         column = first_col + stride * (slot - 1)
         start = get_column_letter(column)
@@ -300,5 +295,36 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
         sheet.merge_cells(f"{start}9:{end}9")
         sheet[f"{start}5"] = f'=IF({identifier}=0,"",INDEX({lookup_name}!$G:$G,{identifier}))'
         sheet[f"{start}9"] = f'=IF({identifier}=0,"",SUM({start}8:{end}8))'
-        sheet.conditional_formatting.add(f"{start}5:{end}9", FormulaRule(
-            formula=[f"{identifier}=0"], fill=blank_fill, border=blank_border))
+    style_regional_position_slots(sheet)
+
+
+def style_regional_position_slots(sheet):
+    """Only active positions receive a table background and borders."""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Border, PatternFill, Side
+
+    heading = next(region for region in sheet.merged_cells.ranges
+                   if region.min_row == 3 and region.min_col == 7)
+    last_col = heading.max_col
+    blank_fill = PatternFill()
+    blank_border = Border()
+    line = Side(style="thin", color="000000")
+    table_border = Border(left=line, right=line, top=line, bottom=line)
+    for row in sheet.iter_rows(min_row=3, max_row=9, min_col=7, max_col=last_col):
+        for cell in row:
+            cell.fill = blank_fill
+            cell.border = blank_border
+
+    for column in range(7, last_col + 1, 4):
+        start = get_column_letter(column)
+        end = get_column_letter(column + 3)
+        old_rule = f"{start}5:{end}9"
+        if old_rule in sheet.conditional_formatting:
+            del sheet.conditional_formatting[old_rule]
+        active = [f"${start}$13>0"]
+        for top, bottom, color in ((5, 6, "F2F2F2"), (7, 7, "FFFFFF"), (8, 9, "DAE3F3")):
+            area = f"{start}{top}:{end}{bottom}"
+            if area in sheet.conditional_formatting:
+                del sheet.conditional_formatting[area]
+            fill = PatternFill(patternType="solid", fgColor=color, bgColor=color)
+            sheet.conditional_formatting.add(area, FormulaRule(formula=active, fill=fill, border=table_border))

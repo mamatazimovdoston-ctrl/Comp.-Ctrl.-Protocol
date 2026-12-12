@@ -637,4 +637,7 @@ def test_regional_template_recalculates_slots_from_register():
     assert f"'{roster.title}'!$F$8:$F$5040" in report["G7"].value
     assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value
                for cell in report._cells.values() if cell.data_type == "f")
-    assert any(str(entry.sqref) == "G5:J9" for entry in report.conditional_formatting)
+    rules = report.conditional_formatting["G8:J9"]
+    assert report["G8"].fill.patternType is None
+    assert rules[0].formula == ["$G$13>0"]
+    assert rules[0].dxf.fill.bgColor.rgb == "00DAE3F3"
