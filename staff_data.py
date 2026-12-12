@@ -931,7 +931,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
             technical_kind=convert("Техник ходим", script_name),
             management_kind=convert("Бошқарув ходими", script_name),
             technical_label=convert("Техник", script_name),
-            management_label=convert("Бошқарув ходимлари", script_name),
+            management_label=convert("ХОДИМЛАР лавозимлари", script_name),
             technical_rows={cell.row for cell in position_cells if norm(cell.value) in technical_titles},
         )
     if custom_key is None and layout:

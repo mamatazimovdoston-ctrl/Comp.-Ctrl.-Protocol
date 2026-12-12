@@ -276,6 +276,9 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
     sheet.column_dimensions[lookup_index].hidden = True
     active_positions = f"${helper}$1:${helper}${len(ranks)}"
     position_rows = f"${lookup_index}$1:${lookup_index}${len(ranks)}"
+    last_section = get_column_letter(last_col - stride + 1)
+    sections = f"$G$14:${last_section}$14"
+    management_center = f'ROUNDUP(SUMPRODUCT(--ISNUMBER({sections}),--({sections}=0))/2,0)'
 
     for slot in range(1, len(ranks) + 1):
         column = first_col + stride * (slot - 1)
@@ -288,8 +291,10 @@ def make_regional_report_live(sheet, roster, lookup, position_cells, regional_ra
         sheet[section_cell] = f"=IFERROR(INT(({selected}-1)/{len(ranks)}),-1)"
         previous = get_column_letter(column - stride) + "14" if slot > 1 else "-1"
         sheet.merge_cells(f"{start}3:{end}4")
-        sheet[f"{start}3"] = (f'=IF(OR({identifier}=0,{section_cell}={previous}),"",'
-                              f'IF({section_cell}=1,"{technical_label}","{management_label}"))')
+        sheet[f"{start}3"] = (
+            f'=IF({section_cell}=0,IF({slot}={management_center},"{management_label}",""),'
+            f'IF(AND({section_cell}=1,{previous}<>1),"{technical_label}",""))'
+        )
         sheet[f"{start}3"].alignment = Alignment(horizontal="center", vertical="center", shrink_to_fit=True)
         sheet[f"{start}3"].font = copy(sheet[f"{start}5"].font)
         for offset in range(stride):
@@ -340,10 +345,18 @@ def style_regional_position_slots(sheet):
         if heading_area in sheet.conditional_formatting:
             del sheet.conditional_formatting[heading_area]
         heading_fill = PatternFill(patternType="solid", fgColor="F2F2F2", bgColor="F2F2F2")
+        current = f"${start}$14"
+        previous = f"${get_column_letter(column - 4)}$14" if column > 7 else "-1"
+        following = f"${get_column_letter(column + 4)}$14" if column + 4 <= last_col else "-1"
         for section in (0, 1):
             font = Font(bold=True, color="C00000" if section else "000000")
-            sheet.conditional_formatting.add(heading_area, FormulaRule(
-                formula=[f"${start}$14={section}"], fill=heading_fill, border=table_border, font=font))
+            for left, right in ((False, False), (True, False), (False, True), (True, True)):
+                left_op = "<>" if left else "="
+                right_op = "<>" if right else "="
+                edge = Border(left=line if left else None, right=line if right else None, top=line, bottom=line)
+                formula = f"AND({current}={section},{previous}{left_op}{current},{following}{right_op}{current})"
+                sheet.conditional_formatting.add(heading_area, FormulaRule(
+                    formula=[formula], fill=heading_fill, border=edge, font=font))
         for top, bottom, color in ((5, 6, "F2F2F2"), (7, 7, "FFFFFF"), (8, 9, "DAE3F3")):
             area = f"{start}{top}:{end}{bottom}"
             if area in sheet.conditional_formatting:

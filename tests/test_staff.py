@@ -641,3 +641,7 @@ def test_regional_template_recalculates_slots_from_register():
     assert report["G8"].fill.patternType is None
     assert rules[0].formula == ["$G$13>0"]
     assert rules[0].dxf.fill.bgColor.rgb == "00DAE3F3"
+    assert "SUMPRODUCT" in report["K3"].value
+    headings = report.conditional_formatting["K3:N4"]
+    inside = next(rule for rule in headings if rule.formula == ["AND($K$14=0,$G$14=$K$14,$O$14=$K$14)"])
+    assert inside.dxf.border.left is None and inside.dxf.border.right is None
