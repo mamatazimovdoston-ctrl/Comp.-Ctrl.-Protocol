@@ -224,6 +224,13 @@ def options(key, record, custom, positions=()):
     return next((item.get("choices", []) for item in custom if item["key"] == key), [])
 
 
+def position_label(value):
+    title = " ".join(value.split()) if isinstance(value, str) else ""
+    if not norm(title) or len(title) > 100:
+        raise ValueError("Lavozim nomini 1–100 belgida yozing.")
+    return title
+
+
 def clean_value(key, kind, raw, record, custom, positions=()):
     if raw is None or str(raw).strip() == "":
         return None
@@ -378,6 +385,7 @@ class StaffStore:
 
     def import_rows(self, rows):
         custom = self.custom()
+        known_positions = {norm(title) for title in (*CATALOG["position"], *self.positions())}
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             entries = [(key, json.loads(body)) for key, body in db.execute("SELECT id, body FROM records")]
@@ -391,6 +399,11 @@ class StaffStore:
                     db.execute("UPDATE records SET body=? WHERE id=?", (json.dumps(record, ensure_ascii=False), key))
             for record in additions:
                 validate(record, custom)
+                key = norm(record["position"])
+                if key not in known_positions:
+                    title = position_label(record["position"])
+                    db.execute("INSERT OR IGNORE INTO staff_positions VALUES (?,?)", (key, title))
+                    known_positions.add(key)
                 db.execute("INSERT INTO records(body) VALUES (?)", (json.dumps(record, ensure_ascii=False),))
             return len(replacements) + len(additions)
 
@@ -420,9 +433,7 @@ class StaffStore:
         return positions
 
     def add_position(self, title):
-        title = " ".join(title.split())
-        if not norm(title) or len(title) > 100:
-            raise ValueError("Lavozim nomini 1–100 belgida yozing.")
+        title = position_label(title)
         if norm(title) in {norm(value) for value in (*CATALOG["position"], *self.positions())}:
             raise ValueError("Bu lavozim ro‘yxatda bor.")
         with closing(self.connect()) as db, db:
@@ -571,7 +582,8 @@ def parse_record(raw, custom, allow_original=False, positions=()):
     return record, errors
 
 
-def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None, reviews=None, resolved=None, positions=()):
+def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None, reviews=None, resolved=None,
+                positions=(), *, accept_new_positions=False):
     with ZipFile(BytesIO(data)) as package:
         if sum(entry.file_size for entry in package.infolist()) > 64 * 1024 * 1024:
             raise ValueError("Excel ochilganda hajmi 64 MB dan oshmasligi kerak")
@@ -609,6 +621,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
         error_count = 0
         available = Counter(identity(record) for record in existing)
         occurrences = Counter()
+        positions = list(positions)
         for number, row in enumerate(sheet.iter_rows(min_row=header + 1, max_col=max(mapped.values()) + 1, values_only=True), header + 1):
             present = [(index, row[index]) for index in mapped.values() if row[index] not in ("", None)]
             if not present or all(str(value).strip() == "-" for _, value in present):
@@ -625,6 +638,16 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
                 status = "Tasdiqlangan"
             else:
                 record, errors = parse_record(raw, custom, positions=positions)
+                if accept_new_positions and set(errors) == {"position"}:
+                    try:
+                        title = position_label(raw.get("position"))
+                    except ValueError:
+                        pass
+                    else:
+                        candidate, remaining = parse_record(raw, custom, positions=[*positions, title])
+                        if not remaining:
+                            record, errors = candidate, remaining
+                            positions.append(title)
                 if errors:
                     error_count += 1
                     reason = "; ".join(errors.values())
@@ -838,6 +861,8 @@ def template_book(records, custom, report, filters, positions):
                 column = "V"
             if column:
                 validation.sqref = f"{column}8:{column}{REGISTER_LAST_ROW}"
+            if column == "F":
+                validation.showErrorMessage = False
 
     for row in range(8, REGISTER_LAST_ROW + 1):
         roster.cell(row, 24).value = f'=IF(AND(ISNUMBER(M{row}),M{row}>0,M{row}<=$C$5),DATEDIF(M{row},$C$5,"Y"),0)'

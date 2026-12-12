@@ -597,3 +597,33 @@ def test_approved_position_automatically_has_staff_columns_and_counts_vacancies(
         sheet = book.worksheets[i]
         header = next(cell for cell in sheet[5] if cell.value == title)
         assert not sheet.column_dimensions[header.column_letter].hidden
+
+
+def test_confirming_excel_import_registers_new_position_for_reports(tmp_path):
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    employee, vacant = records()
+    role = "Ариза назорати мутахассиси"
+    rows = [employee | {"specialty": "ВС Бўлим"}, vacant | {"court": "Самарқанд ш.с"}]
+    book = load_workbook(BytesIO(data.export_xlsx(rows, [], positions=store.positions())))
+    register = book.active
+    rule = next(rule for rule in register.data_validations.dataValidation if "F8" in rule)
+    assert not rule.showErrorMessage
+    register["F8"] = register["F9"] = role
+    stream = BytesIO()
+    book.save(stream)
+
+    ready, issues, errors, _ = data.read_import(
+        stream.getvalue(), [], [], positions=store.positions(), accept_new_positions=True)
+    assert not issues and not errors and len(ready) == 2
+    assert role not in store.positions()
+    assert store.import_rows(ready) == 2
+    assert role in store.positions()
+    assert store.import_rows(ready) == 0
+
+    output = data.export_xlsx([record for _, record in store.records()], [], positions=store.positions())
+    exported = load_workbook(BytesIO(output))
+    for i in (1, 2, 7, 8):
+        sheet = exported.worksheets[i]
+        header = next(cell for cell in sheet[5] if cell.value == role)
+        assert not sheet.column_dimensions[header.column_letter].hidden
+    assert role in [cell.value for cell in exported["база"]["G"]]

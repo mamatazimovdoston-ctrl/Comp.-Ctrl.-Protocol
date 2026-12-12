@@ -345,8 +345,10 @@ class StaffMenu:
             audit, valid, excel, reviews = [], [], {}, []
             resolved = {key: record for key, _, record in self.store.review_items() if record is not None}
             existing = [record for _, record in self.store.records()]
+            positions = self.store.positions()
             _, issues, invalid, unknown = await asyncio.to_thread(
-                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews, resolved, self.store.positions())
+                data.read_import, buffer.getvalue(), self.store.custom(), existing, audit, valid, excel, reviews,
+                resolved, positions, accept_new_positions=True)
             self.store.queue_reviews(reviews)
         except ValueError as exc:
             await message.answer(str(exc))
@@ -369,6 +371,11 @@ class StaffMenu:
         duplicates = len(replacements) - updates
         unchanged = len(valid) - len(rows) - updates
         information = f"Yangi yozuv: {len(rows)}\nLavozimi yangilanadi: {updates}\nBotda mavjud: {unchanged}\nTekshirish kerak: {invalid}"
+        known_positions = {data.norm(title) for title in (*data.CATALOG["position"], *positions)}
+        new_titles = list(dict.fromkeys(display(record["position"]) for record in rows
+                                        if data.norm(record["position"]) not in known_positions))
+        if new_titles:
+            information += "\nRo‘yxatga qo‘shiladigan lavozimlar: " + ", ".join(new_titles)
         if duplicates:
             information += f"\nEski lavozimdagi takroriy yozuv birlashtiriladi: {duplicates}"
         for index in (0, 6):
