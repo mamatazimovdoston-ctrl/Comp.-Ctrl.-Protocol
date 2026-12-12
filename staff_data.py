@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from copy import copy
 from secrets import token_urlsafe
 from openpyxl.utils.cell import column_index_from_string, quote_sheetname
@@ -1077,19 +1077,25 @@ def add_attestation_reminders(roster, lookup, script):
     archivist = label("Архивариус")
     conditional = label("Шартли лойиқ")
     unfit = label("Нолойиқ")
-    initial = label("Аттестациядан ўтиш керак")
-    repeat = label("Қайта аттестациядан ўтиш керак")
+    initial = label("АТТЕСТАЦИЯДАН ЎТИШ КЕРАК")
+    repeat = label("ҚАЙТА АТТЕСТАЦИЯДАН ЎТИШ КЕРАК")
     due_today = label("Муддат бугун келди")
     overdue_label = label(" ўтди")
-    early = label("6 ой ҳали тўлмаган")
-    by_application = label("Ариза асосида ўтиши мумкин")
+    early = label("6 ОЙ ҲАЛИ ТЎЛМАГАН")
+    by_application = label("АРИЗА АСОСИДА ЎТИШИ МУМКИН")
     in_role = label("Ҳозирги лавозимда ")
     service_label = label("Аввалги суд стажи ")
     deadline_label = label("Муддат ")
     fills_label = label(" да тўлади")
     zero_days = label("0 кун")
     prepare_reminder_column(roster, 26, convert(ATTESTATION_REMINDER_TITLE, script))
-    alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    roster.column_dimensions["Z"].width = 78
+    line = Side(style="thin", color="FFB5C1CF")
+    outline = Border(left=line, right=line, top=line, bottom=line)
+    roster["Z6"].border = outline
+    roster["Z7"].border = outline
+    alignment = Alignment(horizontal="left", vertical="center", wrap_text=True, indent=1)
+    reminder_font = Font(name="Calibri", size=11)
     roster_ref = quote_sheetname(roster.title)
     lookup_ref = quote_sheetname(lookup.title)
     deadline_column = get_column_letter(251)
@@ -1127,15 +1133,17 @@ def add_attestation_reminders(roster, lookup, script):
         reminder.value = (f'=IF(AND({eligible},{due}>0),'
                           f'IF({today}>={due},{reached},IF({no_attestation},{early_note},"")),"")')
         reminder.alignment = alignment
+        reminder.border = outline
+        reminder.font = reminder_font
 
     roster.conditional_formatting.add(f"Z8:Z{REGISTER_LAST_ROW}", FormulaRule(
         formula=[f"OR(LEFT(Z8,LEN({initial}))={initial},LEFT(Z8,LEN({repeat}))={repeat})"],
-        font=Font(bold=True, color="9C1726"),
-        fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
+        font=Font(bold=False, color="9C1726"),
+        fill=PatternFill(patternType="solid", fgColor="FFFCE5E8", bgColor="FFFCE5E8")))
     roster.conditional_formatting.add(f"Z8:Z{REGISTER_LAST_ROW}", FormulaRule(
         formula=[f"OR(LEFT(Z8,LEN({early}))={early},LEFT(Z8,LEN({by_application}))={by_application})"],
-        font=Font(bold=True, color="795506"),
-        fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
+        font=Font(bold=False, color="795506"),
+        fill=PatternFill(patternType="solid", fgColor="FFFFF2CF", bgColor="FFFFF2CF")))
 
 
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):

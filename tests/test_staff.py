@@ -681,6 +681,13 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert register["U8"].value is None
     assert register["Z6"].value == "Attestatsiyadan o‘tish muddati kelganlar"
     assert register.column_dimensions["Z"].hidden and register["Z8"].protection.locked
+    assert register["Z8"].font.name == "Calibri" and not register["Z8"].font.bold
+    assert all(getattr(register["Z8"].border, side).style == "thin"
+               for side in ("left", "right", "top", "bottom"))
+    rules = register.conditional_formatting[f"Z8:Z{data.REGISTER_LAST_ROW}"]
+    assert {rule.dxf.fill.bgColor.rgb for rule in rules} == {"FFFCE5E8", "FFFFF2CF"}
+    assert all(not rule.dxf.font.bold for rule in rules)
+    assert "ARIZA ASOSIDA" in register["Z8"].value and "CHAR(10)" in register["Z8"].value
     assert register["Z8"].alignment.wrap_text and "'база'!" in register["Z8"].value
     assert all(f'" {unit}' in register["Z8"].value for unit in ("yil", "oy", "kun"))
     assert "AA6:AC6" in {str(region) for region in register.merged_cells.ranges}
