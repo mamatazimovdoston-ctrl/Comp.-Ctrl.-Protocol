@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import fitz
 from PIL import Image
-from openpyxl.styles import Border, Side
+from openpyxl.styles import Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.pagebreak import ColBreak, RowBreak
 
@@ -31,7 +31,16 @@ def prepare_print(book, sheet, report):
     if report in (0, 1):
         last_col = max(last_col, max(region.max_col for region in sheet.merged_cells.ranges
                                      if region.min_row == last_row))
-    if report is None:
+    if report is not None:
+        title_range = next((region for region in sheet.merged_cells.ranges if region.min_row == 1), None)
+        if title_range:
+            sheet.unmerge_cells(str(title_range))
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=last_col)
+        sheet["A1"] = sheet.title
+        sheet["A1"].data_type = "s"
+        sheet["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        sheet.row_dimensions[1].height = 34
+    else:
         line = Side(style="thin", color="808080")
         for row in sheet.iter_rows():
             for cell in row:
