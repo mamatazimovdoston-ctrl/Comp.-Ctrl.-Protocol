@@ -398,9 +398,11 @@ def test_district_positions_and_appointment_dates_in_roster():
     newer = district[3] | {"name": "District newer", "appointed": "2022-01-01"}
     rows = list(reversed(district)) + [
         newer, regional | {"name": "Regional newer", "appointed": "2024-01-01"},
-        regional | {"name": "Regional older", "appointed": "2018-02-01", "specialty": "Фуқаролик"}, older,
+        regional | {"name": "Regional older", "appointed": "2018-02-01"},
+        regional | {"name": "Regional civil", "appointed": "2017-01-01", "specialty": "Фуқаролик"},
+        older,
     ]
-    expected = ["Regional older", "Regional newer", *titles[:3],
+    expected = ["Regional older", "Regional newer", "Regional civil", *titles[:3],
                 "District older", "District newer", *titles[3:]]
     assert [record["name"] for record in sorted(rows, key=data.roster_order)] == expected
     book = load_workbook(BytesIO(data.export_xlsx(rows, [])))

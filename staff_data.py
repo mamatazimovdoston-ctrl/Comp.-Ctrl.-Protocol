@@ -159,7 +159,8 @@ def roster_order(record):
 
     if region == norm("Самарқанд") and court == norm("Самарқанд В.С"):
         position_group = "" if position_key in _ROSTER_ROLES else position_key
-        return (0, position_rank, position_group, appointment_order, specialty_rank)
+        specialty_first = specialty_rank if position_key == norm("Судья катта ёрдамчиси") else 0
+        return (0, position_rank, position_group, specialty_first, appointment_order, specialty_rank)
 
     courts = _ROSTER_COURTS.get(specialty, {})
     district_rank = _DISTRICT_ROLES.get(position_key, len(DISTRICT_POSITIONS))
