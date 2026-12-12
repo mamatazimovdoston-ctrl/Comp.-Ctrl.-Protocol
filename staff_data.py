@@ -63,7 +63,9 @@ STUDY_FIELDS = [
     ("study_year", "O‘qish kursi", "Ўқиш курси", "whole"),
     ("study_status", "O‘qish holati", "Ўқиш ҳолати", "choice"),
     ("study_program", "O‘qish yo‘nalishi", "Ўқиш йўналиши", "text"),
+    ("study_institution_type", "O‘quv muassasasi turi", "Ўқув муассасаси тури", "choice"),
 ]
+STUDY_INSTITUTION_TYPES = ("Давлат", "Нодавлат", "Хорижий")
 STUDY_STATUSES = ("Ўқияпти", "Ўқимайди", "Маълумот киритилмаган")
 SUPPLEMENTAL_FIELDS = PRIOR_SERVICE_FIELDS + STUDY_FIELDS
 SUPPLEMENTAL_KEYS = {field[0] for field in SUPPLEMENTAL_FIELDS}
@@ -257,6 +259,8 @@ def fields(custom):
 def options(key, record, custom, positions=()):
     if key == "study_status":
         return list(STUDY_STATUSES)
+    if key == "study_institution_type":
+        return list(STUDY_INSTITUTION_TYPES)
     if key == "court":
         return list(dict.fromkeys(name for region, name in CATALOG["court_pairs"]
                                   if norm(region) == norm(record.get("region"))))
@@ -1109,11 +1113,11 @@ def add_prior_service_columns(roster, script):
 
 def add_study_columns(roster, script, custom_count):
     """Keep study tracking and its live totals on the register sheet."""
-    roster.merge_cells("AD2:AG2")
+    roster.merge_cells("AD2:AH2")
     title = put_value(roster, 2, FIRST_STUDY_COLUMN, convert("Ўқиётган ходимлар", script))
     title._style = copy(roster["V6"]._style)
     totals = ("бўйича жами", "Ўқиётганлар", "Ўқимайди", "Маълумот киритилмаган")
-    for column, (field, width, total) in enumerate(zip(STUDY_FIELDS, (42, 18, 32, 38), totals), FIRST_STUDY_COLUMN):
+    for column, (field, width, total) in enumerate(zip(STUDY_FIELDS, (42, 18, 32, 38, 30), (*totals, "")), FIRST_STUDY_COLUMN):
         letter = get_column_letter(column)
         dimension = roster.column_dimensions[letter]
         dimension.min = dimension.max = column
@@ -1121,7 +1125,8 @@ def add_study_columns(roster, script, custom_count):
         label = convert(total, script)
         if column == FIRST_STUDY_COLUMN:
             label = "N " + label
-        put_value(roster, 3, column, label)._style = copy(roster["V6"]._style)
+        if label:
+            put_value(roster, 3, column, label)._style = copy(roster["V6"]._style)
         put_value(roster, 6, column, convert(field[2], script))._style = copy(roster["V6"]._style)
         put_value(roster, 7, column, column - 1)._style = copy(roster["V7"]._style)
         for row in range(8, REGISTER_LAST_ROW + 1):
@@ -1132,8 +1137,9 @@ def add_study_columns(roster, script, custom_count):
     for validation, letter in (
         (DataValidation(type="whole", operator="between", formula1="1", formula2=str(10**9 - 1),
                         allow_blank=True, showErrorMessage=True), "AE"),
-        (DataValidation(type="list", formula1='"' + ",".join(convert(status, script) for status in STUDY_STATUSES) + '"',
-                        allow_blank=True, showErrorMessage=True), "AF"),
+        *((DataValidation(type="list", formula1='"' + ",".join(convert(value, script) for value in choices) + '"',
+                          allow_blank=True, showErrorMessage=True), letter)
+          for letter, choices in (("AF", STUDY_STATUSES), ("AH", STUDY_INSTITUTION_TYPES))),
     ):
         roster.add_data_validation(validation)
         validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
@@ -1147,7 +1153,13 @@ def add_study_columns(roster, script, custom_count):
     for col, status in zip(("AE", "AF"), STUDY_STATUSES):
         roster[f"{col}4"] = f'=COUNTIFS({eligible},$AF$8:$AF${REGISTER_LAST_ROW},"{convert(status, script)}")'
     roster["AG4"] = "=AD4-SUM(AE4:AF4)"
-    for col in ("AD", "AE", "AF", "AG"):
+    studying = convert(STUDY_STATUSES[0], script)
+    for col, institution_type in zip(("AH", "AI", "AJ"), STUDY_INSTITUTION_TYPES):
+        label = convert(institution_type, script)
+        put_value(roster, 3, column_index_from_string(col), label)._style = copy(roster["V6"]._style)
+        roster[f"{col}4"] = (f'=COUNTIFS({eligible},$AF$8:$AF${REGISTER_LAST_ROW},"{studying}",'
+                             f'$AH$8:$AH${REGISTER_LAST_ROW},"{label}")')
+    for col in ("AD", "AE", "AF", "AG", "AH", "AI", "AJ"):
         roster[f"{col}4"]._style = copy(roster["V6"]._style)
         roster[f"{col}4"].number_format = "0"
     last_column = get_column_letter(FIRST_CUSTOM_COLUMN + custom_count - 1)

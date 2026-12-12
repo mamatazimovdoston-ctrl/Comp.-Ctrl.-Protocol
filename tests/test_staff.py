@@ -268,7 +268,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register["J9"].value is None
     assert register.protection.sheet and book.security.lockStructure
     assert not register.protection.autoFilter
-    assert register.auto_filter.ref == "A7:AG5048"
+    assert register.auto_filter.ref == "A7:AH5048"
     assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     for i, (tab, original) in enumerate(zip(book, template)):
@@ -276,7 +276,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
             continue
         expected = {str(region) for region in original.merged_cells.ranges}
         if i == 0:
-            expected.update(("AA6:AC6", "AD2:AG2"))
+            expected.update(("AA6:AC6", "AD2:AH2"))
         assert {str(region) for region in tab.merged_cells.ranges} == expected
     assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
     assert book["Ёши"]["F6"].data_type == "f"
@@ -667,7 +667,8 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     active |= {"rank": "Даражаси йўқ", "attestation": "Лойиқ", "schedule": "Kunduz"}
     with_service = active | {"prior_court_days": 0, "prior_court_months": 8, "prior_court_years": 1}
     with_study = with_service | {"study_institution": "Samarqand davlat universiteti", "study_year": 2,
-                                 "study_status": "Ўқияпти", "study_program": "Iqtisodiyot"}
+                                 "study_status": "Ўқияпти", "study_program": "Iqtisodiyot",
+                                 "study_institution_type": "Нодавлат"}
     ref = data.export_xlsx([with_study], custom, script="latin")
     register = load_workbook(BytesIO(ref)).active
     assert register["Y6"].value == "Mansab darajasi berish muddati kelganlar"
@@ -700,13 +701,21 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert not register["AA8"].protection.locked
     assert register["AD8"].value == "Samarqand davlat universiteti"
     assert register["AE8"].value == 2 and register["AG8"].value == "Iqtisodiyot"
-    assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AH")
+    assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AI")
     assert "COUNTIFS" in register["AD4"].value and register["AG4"].value == "=AD4-SUM(AE4:AF4)"
     for cell in ("AD4", "AE4", "AF4"):
         assert '"<>Oliy yuridik bakalavr"' in register[cell].value
         assert '"<>Oliy yuridik MAGISTR"' in register[cell].value
-    assert register["AH6"].value == "Smena" and register["AH8"].value == "Kunduz"
-    assert any("AH8" in rule for rule in register.data_validations.dataValidation)
+    assert register["AH8"].value == "Nodavlat" and not register["AH8"].protection.locked
+    assert any("AH8" in rule and rule.formula1 == '"Davlat,Nodavlat,Xorijiy"'
+               for rule in register.data_validations.dataValidation)
+    for column, institution_type in zip(("AH", "AI", "AJ"), ("Davlat", "Nodavlat", "Xorijiy")):
+        assert register[f"{column}3"].value == institution_type
+        formula = register[f"{column}4"].value
+        assert f'$AH$8:$AH${data.REGISTER_LAST_ROW},"{institution_type}"' in formula
+        assert '"<>Oliy yuridik MAGISTR"' in formula
+    assert register["AI6"].value == "Smena" and register["AI8"].value == "Kunduz"
+    assert any("AI8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, unknown = data.read_import(ref, custom, [])
     assert not issues and not errors and not unknown and parsed == [with_study]
     assert data.import_changes(parsed, [active]) == ({0: with_study}, [])
