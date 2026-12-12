@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import FormulaRule
+from openpyxl.formula.translate import Translator
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from copy import copy
 from secrets import token_urlsafe
@@ -23,6 +24,7 @@ from staff_layout import apply_position_layout, column_widths, hide_column, make
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.workbook.protection import WorkbookProtection
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.formula import ArrayFormula
 from openpyxl.utils import get_column_letter
 
 from transliteration import convert, convert_person_name
@@ -827,6 +829,7 @@ def header_style(sheet, number):
 
 TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
 REGISTER_LAST_ROW = 5040
+ATTESTATION_HELPER_COLUMNS = tuple(map(get_column_letter, (251, 252, 253)))
 FIRST_CUSTOM_COLUMN = 30
 
 
@@ -1122,7 +1125,7 @@ def add_attestation_reminders(roster, lookup, script):
     reminder_font = Font(name="Calibri", size=11)
     roster_ref = quote_sheetname(roster.title)
     lookup_ref = quote_sheetname(lookup.title)
-    deadline_column, overdue_column, tenure_column = map(get_column_letter, (251, 252, 253))
+    deadline_column, overdue_column, tenure_column = ATTESTATION_HELPER_COLUMNS
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,'
                     f'OR(G{row}={management},AND(G{row}={technical},F{row}={archivist})))')
@@ -1211,6 +1214,38 @@ def limit_report_calculation_ranges(book, roster, lookup):
                     cell.value = references.sub(shorten, cell.value)
 
 
+class SharedFormula(ArrayFormula):
+    """Write OOXML shared formulas through openpyxl's formula-object writer."""
+
+    def __init__(self, index, ref=None, text=None):
+        super().__init__(ref, text)
+        self.index = index
+
+    def __iter__(self):
+        yield "t", "shared"
+        yield "si", str(self.index)
+        if self.ref:
+            yield "ref", self.ref
+
+
+def share_register_formulas(roster, lookup):
+    """Store each repeated column formula once, with relative references per row."""
+    for sheet, columns in ((roster, ("X", "Y", "Z")), (lookup, ATTESTATION_HELPER_COLUMNS)):
+        for index, column in enumerate(columns):
+            first = sheet[f"{column}8"]
+            if first.data_type != "f" or not isinstance(first.value, str):
+                continue
+            cells = [sheet[f"{column}{row}"] for row in range(9, REGISTER_LAST_ROW + 1)]
+            translator = Translator(first.value, origin=first.coordinate)
+            if not all(isinstance(cell.value, str) and cell.value == translator.translate_formula(cell.coordinate)
+                       for cell in cells):
+                continue
+            first.value = SharedFormula(index, f"{first.coordinate}:{cells[-1].coordinate}", first.value)
+            follower = SharedFormula(index)
+            for cell in cells:
+                cell.value = follower
+
+
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
@@ -1220,6 +1255,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         add_report(book.active, records, report, filters, custom_key, custom)
         book.active.protection.sheet = True
     report_tab = book.active
+    roster, lookup = (book.worksheets[0], book.worksheets[-1]) if custom_key is None else (None, None)
     if script or (layout and custom_key is None):
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and not print_report:
@@ -1282,6 +1318,8 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         tab.sheet_view.tabSelected = tab is book.active
     book.security = WorkbookProtection(lockStructure=True)
     book.security.set_workbook_password(password)
+    if roster is not None and not print_report:
+        share_register_formulas(roster, lookup)
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()
