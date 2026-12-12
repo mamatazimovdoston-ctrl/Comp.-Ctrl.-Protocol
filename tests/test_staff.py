@@ -672,10 +672,11 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "$A$1:$V$" in register.print_area
     assert "(INT($C$5)-INT(I8)+1)" in register["Y8"].value
     assert "EDATE(P8,30)" in register["Y8"].value
-    assert 'Sanani tekshiring"&CHAR(10)' in register["Y8"].value
-    assert any(rule.formula == ['LEFT(Y8,LEN("Sanani tekshiring"))="Sanani tekshiring"']
-               for rule in register.conditional_formatting[f"Y8:Y{data.REGISTER_LAST_ROW}"])
-    assert "Daraja berish kerak" in register["Y8"].value
+    formula = register["Y8"].value
+    assert all(part in formula for part in ('O8=""', 'P8<>""', 'Q8<>""', 'Q8=""'))
+    assert "MAʼLUMOTLARNI TO‘LDIRING" in formula
+    assert "DARAJA BERISH KERAK" in formula
+    assert register["Y8"].font.name == "Calibri" and register["Y8"].border.bottom.style == "thin"
     assert "Devonxona mudiri" in register["Y8"].value and "Malaka hayʼati kotibi" in register["Y8"].value
     assert "CHAR(10)" in register["Y8"].value and register["Y8"].alignment.wrap_text
     assert register["U8"].value is None

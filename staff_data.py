@@ -993,15 +993,22 @@ def add_rank_reminders(roster, script):
     no_rank = label("Даражаси йўқ")
     regional_court = label("Самарқанд В.С")
     first, second, third = [label(f"{grade}-даражали юрист") for grade in (1, 2, 3)]
-    issue = label("Даража бериш керак")
-    promote = label("Даражани кўтариш керак")
+    issue = label("ДАРАЖА БЕРИШ КЕРАК")
+    promote = label("ДАРАЖАНИ КЎТАРИШ КЕРАК")
     check_appointment = label("Лавозимга ўтказилган санани текширинг")
-    check_rank_date = label("Санани текширинг")
-    missing_rank_date = label("Даража берилган сана киритилмаган")
-    invalid_rank_date = label("Даража берилган сана нотўғри")
+    fill_details = label("МАЪЛУМОТЛАРНИ ТЎЛДИРИНГ")
+    check_details = label("МАЪЛУМОТЛАРНИ ТЕКШИРИНГ")
+    missing_rank = label("O · Берилган даражани танланг")
+    missing_date = label("P · Даража берилган санани киритинг")
+    invalid_date = label("P · Даража берилган санани текширинг")
+    missing_issuer = label("Q · Даража берган вазирликни танланг")
+    inconsistent = label("«Даражаси йўқ» танланган, лекин P ёки Q тўлдирилган")
     days_label = label("Ҳозирги лавозимда ")
     prepare_reminder_column(roster, 25, convert(RANK_REMINDER_TITLE, script))
     reminder_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    line = Side(style="thin", color="FFB5C1CF")
+    border = Border(left=line, right=line, top=line, bottom=line)
+    reminder_font = Font(name="Calibri", size=11)
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,G{row}={management},F{row}<>{archive},'
                     f'OR(N{row}={education[0]},N{row}={education[1]}),V{row}={fit})')
@@ -1016,21 +1023,33 @@ def add_rank_reminders(roster, script):
                             f'&" "&{label("кун")},{check_appointment})')
         promotion = f'{promote}&CHAR(10)&{next_rank}&" · "&{days_in_position}'
         valid_issued = f"IFERROR(AND(ISNUMBER({issued}),{issued}>0,{issued}<=$C$5),FALSE)"
-        date_warning = f'{check_rank_date}&CHAR(10)&IF({issued}="",{missing_rank_date},{invalid_rank_date})'
-        due = f'IF({valid_issued},IF($C$5>=EDATE({issued},30),{promotion},""),{date_warning})'
+        issuer = f"Q{row}"
+        missing_date_detail = f'IF({issued}="",{missing_date},{invalid_date})'
+        rank_details = (f'IF(NOT({valid_issued}),{missing_date_detail},"")'
+                        f'&IF({issuer}="",IF(NOT({valid_issued})," · ","")&{missing_issuer},"")')
+        due = f'IF($C$5>=EDATE({issued},30),{promotion},"")'
+        issue_due = f'IF({eligible},{issue}&CHAR(10)&{third},"")'
+        any_details = f'OR({issued}<>"",{issuer}<>"")'
         reminder = roster[f"Y{row}"]
-        reminder.value = (f'=IF({eligible},IF({current}={no_rank},{issue}&CHAR(10)&{third},'
-                          f'IF({can_promote},{due},"")),"")')
+        reminder.value = (
+            f'=IF({current}="",IF({any_details},{fill_details}&CHAR(10)&{missing_rank},""),'
+            f'IF({current}={no_rank},IF({any_details},{check_details}&CHAR(10)&{inconsistent},{issue_due}),'
+            f'IF(OR(NOT({valid_issued}),{issuer}=""),{fill_details}&CHAR(10)&{rank_details},'
+            f'IF(AND({eligible},{can_promote}),{due},""))))'
+        )
         reminder.alignment = reminder_alignment
+        reminder.font = reminder_font
+        reminder.border = border
 
     area = f"Y8:Y{REGISTER_LAST_ROW}"
-    red = Font(bold=True, color="9C1726")
-    roster.conditional_formatting.add(area, FormulaRule(
-        formula=[f"OR(LEFT(Y8,LEN({issue}))={issue},LEFT(Y8,LEN({promote}))={promote})"],
-        font=red, fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
-    roster.conditional_formatting.add(area, FormulaRule(
-        formula=[f"LEFT(Y8,LEN({check_rank_date}))={check_rank_date}"], font=Font(bold=True, color="795506"),
-        fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
+    for titles, color, background in (
+        ((issue, promote), "FF9C1726", "FFFDEBEC"),
+        ((fill_details, check_details), "FF795506", "FFFFF4D9"),
+    ):
+        starts_with = ",".join(f"LEFT(Y8,LEN({title}))={title}" for title in titles)
+        roster.conditional_formatting.add(area, FormulaRule(
+            formula=[f"OR({starts_with})"], font=Font(bold=False, color=color),
+            fill=PatternFill(patternType="solid", fgColor=background, bgColor=background)))
 
 
 def calendar_elapsed_formula(start, end, label):
