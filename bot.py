@@ -394,7 +394,10 @@ async def main():
         staff_db_path = str(Path(mount) / "staff.sqlite3")
     if staff_db_path and ALLOWED_USER_IDS:
         try:
-            staff_menu = StaffMenu(StaffStore(Path(staff_db_path)))
+            staff_store = StaffStore(Path(staff_db_path))
+            from staff_restore_once import restore_from_env
+            restore_from_env(staff_store)
+            staff_menu = StaffMenu(staff_store)
             print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
         except (OSError, ValueError, sqlite3.Error) as exc:
             logging.error("Xodimlar bazasini ochib bo‘lmadi: %s", type(exc).__name__)
