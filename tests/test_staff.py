@@ -675,6 +675,7 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert register["Z6"].value == "Attestatsiyadan o‘tish muddati kelganlar"
     assert register.column_dimensions["Z"].hidden and register["Z8"].protection.locked
     assert register["Z8"].alignment.wrap_text and "EDATE" in register["Z8"].value
+    assert all(f'" {unit}' in register["Z8"].value for unit in ("yil", "oy", "kun"))
     assert register["AA6"].value == "Smena" and register["AA8"].value == "Kunduz"
     assert any("AA8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, _ = data.read_import(ref, custom, [])

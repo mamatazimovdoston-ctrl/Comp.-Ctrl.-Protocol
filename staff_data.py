@@ -986,6 +986,18 @@ def add_rank_reminders(roster, script):
         fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
 
 
+def calendar_elapsed_formula(start, end, label):
+    # Anchor the remaining days to the last completed calendar month.
+    span = f"((YEAR({end})-YEAR({start}))*12+MONTH({end})-MONTH({start}))"
+    full_months = f"({span}-IF(EDATE({start},{span})>{end},1,0))"
+    years = f"INT({full_months}/12)"
+    months = f"MOD({full_months},12)"
+    days = f"({end}-EDATE({start},{full_months}))"
+    return (f'TRIM(IF({years}>0,{years}&{label(" йил ")},"")'
+            f'&IF({months}>0,{months}&{label(" ой ")},"")'
+            f'&IF({days}>0,{days}&{label(" кун")},""))')
+
+
 def add_attestation_reminders(roster, script):
     """Show only due initial and repeat attestations in the hidden Z column."""
     def label(value):
@@ -999,7 +1011,7 @@ def add_attestation_reminders(roster, script):
     initial = label("Аттестациядан ўтиш керак")
     repeat = label("Қайта аттестациядан ўтиш керак")
     due_today = label("Муддат бугун келди")
-    overdue_days = label(" кун ўтди")
+    overdue_label = label(" ўтди")
     prepare_reminder_column(roster, 26, convert(ATTESTATION_REMINDER_TITLE, script))
     alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
     for row in range(8, REGISTER_LAST_ROW + 1):
@@ -1011,7 +1023,8 @@ def add_attestation_reminders(roster, script):
         months = f'IF(OR({no_attestation},{repeat_soon}),6,36)'
         due = f'EDATE({start},{months})'
         status = f'IF({no_attestation},{initial},{repeat})'
-        elapsed = f'IF(INT($C$5)={due},{due_today},(INT($C$5)-{due})&{overdue_days})'
+        overdue = calendar_elapsed_formula(due, "INT($C$5)", label)
+        elapsed = f'IF(INT($C$5)={due},{due_today},{overdue}&{overdue_label})'
         source = (f'IF({no_attestation},"I "&{label("санаси + 6 ой")},'
                   f'"U "&IF({repeat_soon},{label("санаси + 6 ой")},{label("санаси + 3 йил")}))')
         valid = f'IFERROR(AND(ISNUMBER({start}),{start}>0,INT($C$5)>={due}),FALSE)'
