@@ -669,7 +669,10 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "Daraja berish kerak" in register["Y8"].value
     assert "Devonxona mudiri" in register["Y8"].value and "Malaka hayʼati kotibi" in register["Y8"].value
     assert "CHAR(10)" in register["Y8"].value and register["Y8"].alignment.wrap_text
-    assert register["Z6"].value == "Smena" and register["Z8"].value == "Kunduz"
-    assert any("Z8" in rule for rule in register.data_validations.dataValidation)
+    assert register["Z6"].value == "Attestatsiyadan o‘tish muddati kelganlar"
+    assert register.column_dimensions["Z"].hidden and register["Z8"].protection.locked
+    assert register["Z8"].alignment.wrap_text and "EDATE" in register["Z8"].value
+    assert register["AA6"].value == "Smena" and register["AA8"].value == "Kunduz"
+    assert any("AA8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, _ = data.read_import(ref, custom, [])
     assert not issues and not errors and parsed[0]["schedule"] == "Kunduz"

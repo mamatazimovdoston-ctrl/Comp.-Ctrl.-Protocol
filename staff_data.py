@@ -54,6 +54,7 @@ FIELDS = [
 CATALOG = json.loads(Path(__file__).with_name("staff_catalog.json").read_text(encoding="utf-8"))
 CORE = {"region", "court", "specialty", "position", "rate"}
 RANK_REMINDER_TITLE = "Мансаб даражаси бериш муддати келганлар"
+ATTESTATION_REMINDER_TITLE = "Аттестациядан ўтиш муддати келганлар"
 REPORTS = [
     ("Ходимлар сони", "Xodimlar soni", ("region", "specialty", "position", "rate")),
     ("Вилоят бўлим ходим сони", "Viloyat bo‘limi xodimlari soni", ("region", "specialty", "position", "rate")),
@@ -617,7 +618,7 @@ def read_import(data, custom, existing, audit=None, valid_rows=None, totals=None
             lookup[norm(label)] = key
             for script in ("latin", "cyrillic", "new_latin"):
                 lookup.setdefault(norm(convert(label, script)), key)
-    report_only_headers = {"", "n", "no", "yoshi", "yosh", norm(RANK_REMINDER_TITLE)}
+    report_only_headers = {"", "n", "no", "yoshi", "yosh", norm(RANK_REMINDER_TITLE), norm(ATTESTATION_REMINDER_TITLE)}
     try:
         candidates = [s for s in workbook if norm(s.title) in {"royxat", "list", "spisok", "xodimlar"}]
         best = None
@@ -781,7 +782,7 @@ def header_style(sheet, number):
 
 TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
 REGISTER_LAST_ROW = 5040
-FIRST_CUSTOM_COLUMN = 26
+FIRST_CUSTOM_COLUMN = 27
 
 
 def put_value(sheet, row, column, value):
@@ -918,6 +919,19 @@ def template_book(records, custom, report, filters, positions):
     return book
 
 
+def prepare_reminder_column(roster, column, title):
+    header = put_value(roster, 6, column, title)
+    header._style = copy(roster["V6"]._style)
+    header.protection = copy(roster["X8"].protection)
+    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    dimension = roster.column_dimensions[get_column_letter(column)]
+    dimension.min = dimension.max = column
+    dimension.width = 58
+    dimension.hidden = True
+    # Allow opening the hidden reminder on a protected sheet.
+    roster.protection.formatColumns = False
+
+
 def add_rank_reminders(roster, script):
     """Add a hidden, printable-area-excluded reminder without modifying a recorded rank."""
     def label(value):
@@ -937,16 +951,7 @@ def add_rank_reminders(roster, script):
     check_appointment = label("Лавозимга ўтказилган санани текширинг")
     check_rank_date = label("Даража берилган санани текширинг")
     days_label = label("Ҳозирги лавозимда ")
-    header = put_value(roster, 6, 25, convert(RANK_REMINDER_TITLE, script))
-    header._style = copy(roster["V6"]._style)
-    header.protection = copy(roster["X8"].protection)
-    header.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    reminder_column = roster.column_dimensions["Y"]
-    reminder_column.min = reminder_column.max = 25
-    reminder_column.width = 58
-    reminder_column.hidden = True
-    # Allow opening the hidden reminder on a protected sheet.
-    roster.protection.formatColumns = False
+    prepare_reminder_column(roster, 25, convert(RANK_REMINDER_TITLE, script))
     reminder_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,G{row}={management},F{row}<>{archive},'
@@ -978,6 +983,44 @@ def add_rank_reminders(roster, script):
         fill=PatternFill(patternType="solid", fgColor="FFF4D9", bgColor="FFF4D9")))
 
 
+def add_attestation_reminders(roster, script):
+    """Show only due initial and repeat attestations in the hidden Z column."""
+    def label(value):
+        return '"' + convert(value, script).replace('"', '""') + '"'
+
+    management = label("Бошқарув ходими")
+    technical = label("Техник ходим")
+    archivist = label("Архивариус")
+    conditional = label("Шартли лойиқ")
+    unfit = label("Нолойиқ")
+    initial = label("Аттестациядан ўтиш керак")
+    repeat = label("Қайта аттестациядан ўтиш керак")
+    due_today = label("Муддат бугун келди")
+    overdue_days = label(" кун ўтди")
+    prepare_reminder_column(roster, 26, convert(ATTESTATION_REMINDER_TITLE, script))
+    alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    for row in range(8, REGISTER_LAST_ROW + 1):
+        eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,'
+                    f'OR(G{row}={management},AND(G{row}={technical},F{row}={archivist})))')
+        no_attestation = f'U{row}=""'
+        repeat_soon = f'OR(V{row}={conditional},V{row}={unfit})'
+        start = f'IF({no_attestation},I{row},U{row})'
+        months = f'IF(OR({no_attestation},{repeat_soon}),6,36)'
+        due = f'EDATE({start},{months})'
+        status = f'IF({no_attestation},{initial},{repeat})'
+        elapsed = f'IF(INT($C$5)={due},{due_today},(INT($C$5)-{due})&{overdue_days})'
+        source = (f'IF({no_attestation},{label("I санаси + 6 ой")},'
+                  f'IF({repeat_soon},{label("U санаси + 6 ой")},{label("U санаси + 3 йил")}))')
+        valid = f'IFERROR(AND(ISNUMBER({start}),{start}>0,INT($C$5)>={due}),FALSE)'
+        reminder = roster[f"Z{row}"]
+        reminder.value = f'=IF(AND({eligible},{valid}),{status}&CHAR(10)&{elapsed}&" · "&{source},"")'
+        reminder.alignment = alignment
+
+    roster.conditional_formatting.add(f"Z8:Z{REGISTER_LAST_ROW}", FormulaRule(
+        formula=['Z8<>""'], font=Font(bold=True, color="9C1726"),
+        fill=PatternFill(patternType="solid", fgColor="FDEBEC", bgColor="FDEBEC")))
+
+
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
     if custom_key is None:
         book = template_book(records, custom, report, filters, positions)
@@ -991,6 +1034,7 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and not print_report:
         add_rank_reminders(book.worksheets[0], script or "cyrillic")
+        add_attestation_reminders(book.worksheets[0], script or "cyrillic")
         lookup = book.worksheets[-1]
         _, position_range = next(book.defined_names["лавозим"].destinations)
         position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
