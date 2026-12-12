@@ -58,7 +58,15 @@ PRIOR_SERVICE_FIELDS = [
     ("prior_court_months", "Avvalgi sud staji (oy)", "Аввалги суд стажи (ой)", "whole"),
     ("prior_court_years", "Avvalgi sud staji (yil)", "Аввалги суд стажи (йил)", "whole"),
 ]
-PRIOR_SERVICE_KEYS = {field[0] for field in PRIOR_SERVICE_FIELDS}
+STUDY_FIELDS = [
+    ("study_institution", "O‘quv muassasasi", "Ўқув муассасаси", "text"),
+    ("study_year", "O‘qish kursi", "Ўқиш курси", "whole"),
+    ("study_status", "O‘qish holati", "Ўқиш ҳолати", "choice"),
+    ("study_program", "O‘qish yo‘nalishi", "Ўқиш йўналиши", "text"),
+]
+STUDY_STATUSES = ("Ўқияпти", "Ўқимайди", "Маълумот киритилмаган")
+SUPPLEMENTAL_FIELDS = PRIOR_SERVICE_FIELDS + STUDY_FIELDS
+SUPPLEMENTAL_KEYS = {field[0] for field in SUPPLEMENTAL_FIELDS}
 PRIOR_SERVICE_TITLE = "Аввал суд тизимида ишлаган стажи"
 PRIOR_SERVICE_UNITS = ("Кун", "Ой", "Йил")
 CATALOG = json.loads(Path(__file__).with_name("staff_catalog.json").read_text(encoding="utf-8"))
@@ -75,7 +83,7 @@ REPORTS = [
     ("Вакант", "Vakant", ("specialty", "position")),
     ("Вакант (2)", "Vakant (2)", ("region", "court", "specialty", "position")),
 ]
-LABELS = {key: title for key, title, _, _ in FIELDS + PRIOR_SERVICE_FIELDS} | {"age_group": "Yosh guruhi"}
+LABELS = {key: title for key, title, _, _ in FIELDS + SUPPLEMENTAL_FIELDS} | {"age_group": "Yosh guruhi"}
 ALIASES = {
     "name": ("Ф.И.О.", "ФИО", "Фамилия имя отчество", "FISH", "FIO"),
     "birth": ("Дата рождения", "Tug‘ilgan sanasi"),
@@ -243,10 +251,12 @@ def vacant(record):
 
 
 def fields(custom):
-    return FIELDS + PRIOR_SERVICE_FIELDS + [(item["key"], item["label"], item["label"], item["type"]) for item in custom]
+    return FIELDS + SUPPLEMENTAL_FIELDS + [(item["key"], item["label"], item["label"], item["type"]) for item in custom]
 
 
 def options(key, record, custom, positions=()):
+    if key == "study_status":
+        return list(STUDY_STATUSES)
     if key == "court":
         return list(dict.fromkeys(name for region, name in CATALOG["court_pairs"]
                                   if norm(region) == norm(record.get("region"))))
@@ -296,11 +306,11 @@ def clean_value(key, kind, raw, record, custom, positions=()):
     if kind == "whole":
         try:
             number = Decimal(str(raw).strip().replace(",", "."))
-            if number.is_finite() and 0 <= number < 10**9 and number == number.to_integral_value():
+            if number.is_finite() and (1 if key == "study_year" else 0) <= number < 10**9 and number == number.to_integral_value():
                 return int(number)
         except InvalidOperation:
             pass
-        raise ValueError("0 yoki musbat butun son kiriting")
+        raise ValueError("Musbat butun son kiriting" if key == "study_year" else "0 yoki musbat butun son kiriting")
     if kind == "number":
         try:
             number = Decimal(str(raw).strip().replace(",", "."))
@@ -382,23 +392,23 @@ def import_changes(rows, existing):
             replacements[old_index] = None if new_rows else record
             handled.add(index)
 
-    def without_service(record):
-        return identity({key: value for key, value in record.items() if key not in PRIOR_SERVICE_KEYS})
+    def without_supplemental_fields(record):
+        return identity({key: value for key, value in record.items() if key not in SUPPLEMENTAL_KEYS})
 
-    incoming_assignments = Counter(without_service(record) for record in rows if not vacant(record))
+    incoming_assignments = Counter(without_supplemental_fields(record) for record in rows if not vacant(record))
     saved_assignments = {}
     for index, record in enumerate(existing):
         if index not in replacements and not vacant(record):
-            saved_assignments.setdefault(without_service(record), []).append(index)
+            saved_assignments.setdefault(without_supplemental_fields(record), []).append(index)
     for index, record in enumerate(rows):
         if index in handled or vacant(record):
             continue
-        key = without_service(record)
+        key = without_supplemental_fields(record)
         saved = saved_assignments.get(key, [])
         if incoming_assignments[key] != 1 or len(saved) != 1:
             continue
         old_index = saved[0]
-        data = {field: record[field] for field in PRIOR_SERVICE_KEYS if field in record}
+        data = {field: record[field] for field in SUPPLEMENTAL_KEYS if field in record}
         refreshed = existing[old_index] | data
         if refreshed != existing[old_index]:
             replacements[old_index] = refreshed
@@ -830,7 +840,8 @@ def header_style(sheet, number):
 TEMPLATE = Path(__file__).with_name("templates") / "staff_register.xlsx"
 REGISTER_LAST_ROW = 5040
 ATTESTATION_HELPER_COLUMNS = tuple(map(get_column_letter, (251, 252, 253)))
-FIRST_CUSTOM_COLUMN = 30
+FIRST_STUDY_COLUMN = 30
+FIRST_CUSTOM_COLUMN = FIRST_STUDY_COLUMN + len(STUDY_FIELDS)
 
 
 def put_value(sheet, row, column, value):
@@ -949,6 +960,8 @@ def template_book(records, custom, report, filters, positions):
                 value = float(value)
             put_value(roster, row, column, value)
         for column, field in enumerate(PRIOR_SERVICE_FIELDS, 27):
+            put_value(roster, row, column, record.get(field[0]))
+        for column, field in enumerate(STUDY_FIELDS, FIRST_STUDY_COLUMN):
             put_value(roster, row, column, record.get(field[0]))
         for column, item in enumerate(custom, FIRST_CUSTOM_COLUMN):
             put_value(roster, row, column, record.get(item["key"]))
@@ -1092,6 +1105,51 @@ def add_prior_service_columns(roster, script):
             cell = roster.cell(row, column)
             cell._style = editable_style
             cell.number_format = "0"
+
+
+def add_study_columns(roster, script, custom_count):
+    """Keep study tracking and its live totals on the register sheet."""
+    roster.merge_cells("AD2:AG2")
+    title = put_value(roster, 2, FIRST_STUDY_COLUMN, convert("Ўқиётган ходимлар", script))
+    title._style = copy(roster["V6"]._style)
+    totals = ("бўйича жами", "Ўқиётганлар", "Ўқимайди", "Маълумот киритилмаган")
+    for column, (field, width, total) in enumerate(zip(STUDY_FIELDS, (42, 18, 32, 38), totals), FIRST_STUDY_COLUMN):
+        letter = get_column_letter(column)
+        dimension = roster.column_dimensions[letter]
+        dimension.min = dimension.max = column
+        dimension.width = width
+        label = convert(total, script)
+        if column == FIRST_STUDY_COLUMN:
+            label = "N " + label
+        put_value(roster, 3, column, label)._style = copy(roster["V6"]._style)
+        put_value(roster, 6, column, convert(field[2], script))._style = copy(roster["V6"]._style)
+        put_value(roster, 7, column, column - 1)._style = copy(roster["V7"]._style)
+        for row in range(8, REGISTER_LAST_ROW + 1):
+            cell = roster.cell(row, column)
+            cell._style = copy(roster["J8"]._style)
+            cell.number_format = "0" if letter == "AE" else "General"
+
+    for validation, letter in (
+        (DataValidation(type="whole", operator="between", formula1="1", formula2=str(10**9 - 1),
+                        allow_blank=True, showErrorMessage=True), "AE"),
+        (DataValidation(type="list", formula1='"' + ",".join(convert(status, script) for status in STUDY_STATUSES) + '"',
+                        allow_blank=True, showErrorMessage=True), "AF"),
+    ):
+        roster.add_data_validation(validation)
+        validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
+
+    education = convert("Олий юридик бакалавр", script)
+    eligible = f'$E$8:$E${REGISTER_LAST_ROW},"<>",$J$8:$J${REGISTER_LAST_ROW},">0",' \
+               f'$N$8:$N${REGISTER_LAST_ROW},"<>",$N$8:$N${REGISTER_LAST_ROW},"<>{education}"'
+    roster["AD4"] = f"=COUNTIFS({eligible})"
+    for col, status in zip(("AE", "AF"), STUDY_STATUSES):
+        roster[f"{col}4"] = f'=COUNTIFS({eligible},$AF$8:$AF${REGISTER_LAST_ROW},"{convert(status, script)}")'
+    roster["AG4"] = "=AD4-SUM(AE4:AF4)"
+    for col in ("AD", "AE", "AF", "AG"):
+        roster[f"{col}4"]._style = copy(roster["V6"]._style)
+        roster[f"{col}4"].number_format = "0"
+    last_column = get_column_letter(FIRST_CUSTOM_COLUMN + custom_count - 1)
+    roster.auto_filter.ref = f"A7:{last_column}{max(roster.max_row, REGISTER_LAST_ROW)}"
 
 
 def add_attestation_reminders(roster, lookup, script):
@@ -1260,7 +1318,8 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
     if custom_key is None and not print_report:
         add_rank_reminders(book.worksheets[0], script or "cyrillic")
-        add_prior_service_columns(book.worksheets[0], script or "cyrillic")
+        add_prior_service_columns(roster, script or "cyrillic")
+        add_study_columns(roster, script or "cyrillic", len(custom))
         lookup = book.worksheets[-1]
         add_attestation_reminders(book.worksheets[0], lookup, script or "cyrillic")
         _, position_range = next(book.defined_names["лавозим"].destinations)

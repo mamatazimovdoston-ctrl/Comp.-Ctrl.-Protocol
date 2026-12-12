@@ -268,7 +268,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register["J9"].value is None
     assert register.protection.sheet and book.security.lockStructure
     assert not register.protection.autoFilter
-    assert register.auto_filter.ref == template.worksheets[0].auto_filter.ref
+    assert register.auto_filter.ref == "A7:AG5048"
     assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     for i, (tab, original) in enumerate(zip(book, template)):
@@ -276,7 +276,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
             continue
         expected = {str(region) for region in original.merged_cells.ranges}
         if i == 0:
-            expected.add("AA6:AC6")
+            expected.update(("AA6:AC6", "AD2:AG2"))
         assert {str(region) for region in tab.merged_cells.ranges} == expected
     assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
     assert book["Ёши"]["F6"].data_type == "f"
@@ -666,7 +666,9 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     custom = [{"key": "schedule", "label": "Smena", "type": "choice", "choices": ["Kunduz"], "required": False}]
     active |= {"rank": "Даражаси йўқ", "attestation": "Лойиқ", "schedule": "Kunduz"}
     with_service = active | {"prior_court_days": 0, "prior_court_months": 8, "prior_court_years": 1}
-    ref = data.export_xlsx([with_service], custom, script="latin")
+    with_study = with_service | {"study_institution": "Samarqand davlat universiteti", "study_year": 2,
+                                 "study_status": "Ўқияпти", "study_program": "Iqtisodiyot"}
+    ref = data.export_xlsx([with_study], custom, script="latin")
     register = load_workbook(BytesIO(ref)).active
     assert register["Y6"].value == "Mansab darajasi berish muddati kelganlar"
     assert register.column_dimensions["Y"].hidden and register["Y8"].protection.locked
@@ -696,9 +698,13 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert "AA6:AC6" in {str(region) for region in register.merged_cells.ranges}
     assert [register.cell(7, col).value for col in range(27, 30)] == ["Kun", "Oy", "Yil"]
     assert not register["AA8"].protection.locked
-    assert register["AD6"].value == "Smena" and register["AD8"].value == "Kunduz"
-    assert any("AD8" in rule for rule in register.data_validations.dataValidation)
+    assert register["AD8"].value == "Samarqand davlat universiteti"
+    assert register["AE8"].value == 2 and register["AG8"].value == "Iqtisodiyot"
+    assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AH")
+    assert "COUNTIFS" in register["AD4"].value and register["AG4"].value == "=AD4-SUM(AE4:AF4)"
+    assert register["AH6"].value == "Smena" and register["AH8"].value == "Kunduz"
+    assert any("AH8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, unknown = data.read_import(ref, custom, [])
-    assert not issues and not errors and not unknown and parsed == [with_service]
-    assert data.import_changes(parsed, [active]) == ({0: with_service}, [])
+    assert not issues and not errors and not unknown and parsed == [with_study]
+    assert data.import_changes(parsed, [active]) == ({0: with_study}, [])
     assert data.import_changes([active], [with_service]) == ({}, [])
