@@ -272,7 +272,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     assert all(set(tab.merged_cells.ranges) == set(original.merged_cells.ranges)
-               for tab, original in zip(book, template))
+               for i, (tab, original) in enumerate(zip(book, template)) if i != 2)
     assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
     assert book["Ёши"]["F6"].data_type == "f"
     assert book.calculation.calcMode == "auto"
@@ -332,14 +332,11 @@ def test_dynamic_positions_and_export_layout(tmp_path):
     assert book["Жинси"].sheet_state == "hidden"
     assert tab.row_dimensions[7].hidden and not tab.row_dimensions[10].hidden
     assert not region.row_dimensions[7].hidden
-    for sheet, row in [(tab, 10), (region, 7)]:
-        title = "Бош мутахассис" if sheet is tab else "АКТ Бош мутахассиси"
-        active_col = next(c for c in sheet[5] if c.value == title)
-        vacant_col = next(c for c in sheet[5] if c.value == "Катта мутахассис")
-        assert "COUNTIFS" in sheet.cell(row, active_col.column + 3).value
-        assert "COUNTIFS" in sheet.cell(row, vacant_col.column + 3).value
-        assert not sheet.column_dimensions[active_col.column_letter].hidden
-        assert not sheet.column_dimensions[vacant_col.column_letter].hidden
+    for title in ("Бош мутахассис", "Катта мутахассис"):
+        header = next(c for c in tab[5] if c.value == title)
+        assert "COUNTIFS" in tab.cell(10, header.column + 3).value
+        assert not tab.column_dimensions[header.column_letter].hidden
+    assert "COUNTIFS" in region["G7"].value
     vacancy_tab = book["Вакант (2)"]
     assert vacancy_tab.row_dimensions[37].hidden
     assert book.security.lockStructure and all(sheet.protection.sheet for sheet in book)
@@ -379,7 +376,7 @@ def test_position_reports_follow_roster_order():
             for record, where in ((active, regional), (vacant, {}))]
     binary = data.export_xlsx(rows, [], positions=titles)
     book = load_workbook(BytesIO(binary))
-    for index in (1, 2, 7, 8):
+    for index in (1, 7, 8):
         tab = book.worksheets[index]
         expected = titles[1:] if index != 1 else ("Бўлим бошлиғи", *titles[2:])
         columns = [next(cell.column for cell in tab[5] if cell.value == title)
@@ -544,9 +541,8 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
     assert store.import_rows([employee, second_assignment]) == 2
     original_id = store.records()[0][0]
     workbook = load_workbook(BytesIO(data.export_xlsx([employee], [], positions=store.positions())))
-    for sheet, title in zip(workbook.worksheets[1:3], ("Бош мутахассис", "АКТ Бош мутахассиси")):
-        header = next(cell for cell in sheet[5] if cell.value == title)
-        assert not sheet.column_dimensions[header.column_letter].hidden
+    assert any(cell.value == "Бош мутахассис" for cell in workbook.worksheets[1][5])
+    assert "INDEX" in workbook.worksheets[2]["G5"].value
     workbook.active["F8"] = "АКТ Бош мутахассиси"
     workbook.active["T8"] = "+998900000001"
     stream = BytesIO()
@@ -565,9 +561,8 @@ def test_import_akt_title_change_updates_existing_row_and_reports(tmp_path):
                    for key, total in data.calculate(rows, report))
     book = load_workbook(BytesIO(data.export_xlsx(rows, [], positions=store.positions())))
     assert any(book.active.cell(row, 6).value == "АКТ Бош мутахассиси" for row in (8, 9))
-    for sheet, title in zip(book.worksheets[1:3], ("Бош мутахассис", "АКТ Бош мутахассиси")):
-        header = next(cell for cell in sheet[5] if cell.value == title)
-        assert not sheet.column_dimensions[header.column_letter].hidden
+    assert any(cell.value == "Бош мутахассис" for cell in book.worksheets[1][5])
+    assert "INDEX" in book.worksheets[2]["G5"].value
 
     # Older imports could already have stored both copies.
     old_copy = incoming[0] | {"position": "АКТ Бош консультант"}
@@ -584,10 +579,11 @@ def test_approved_position_automatically_has_staff_columns_and_counts_vacancies(
     store.add_position(title)
     binary = data.export_xlsx([active], [], positions=store.positions())
     book = load_workbook(BytesIO(binary))
-    for sheet in book.worksheets[1:3]:
-        header = next(cell for cell in sheet[5] if cell.value == title)
-        assert not sheet.column_dimensions[header.column_letter].hidden
-        assert "COUNTIFS" in sheet.cell(7, header.column).value
+    sheet = book.worksheets[1]
+    header = next(cell for cell in sheet[5] if cell.value == title)
+    assert not sheet.column_dimensions[header.column_letter].hidden
+    assert "COUNTIFS" in sheet.cell(7, header.column).value
+    assert "COUNTIFS" in book.worksheets[2]["G7"].value
     assert all(title not in [cell.value for cell in book.worksheets[i][5]] for i in (7, 8))
 
     binary = data.export_xlsx([active, vacant | {"position": title, "court": "Самарқанд ш.с"}],
@@ -622,8 +618,23 @@ def test_confirming_excel_import_registers_new_position_for_reports(tmp_path):
 
     output = data.export_xlsx([record for _, record in store.records()], [], positions=store.positions())
     exported = load_workbook(BytesIO(output))
-    for i in (1, 2, 7, 8):
+    for i in (1, 7, 8):
         sheet = exported.worksheets[i]
         header = next(cell for cell in sheet[5] if cell.value == role)
         assert not sheet.column_dimensions[header.column_letter].hidden
     assert role in [cell.value for cell in exported["база"]["G"]]
+
+
+def test_regional_template_recalculates_slots_from_register():
+    active, _ = records()
+    book = load_workbook(BytesIO(data.export_xlsx([active | {"specialty": "ВС Бўлим"}], [], script="latin")))
+    report = book.worksheets[2]
+    roster = book.worksheets[0]
+    assert not roster["F8"].protection.locked
+    assert report.row_dimensions[13].hidden and not report.column_dimensions["G"].hidden
+    assert "SMALL(" in report["G13"].value
+    assert "INDEX(" in report["G5"].value
+    assert f"'{roster.title}'!$F$8:$F$5040" in report["G7"].value
+    assert any("'база'!$G$5" in cell.value and "'база'!$E$9" in cell.value
+               for cell in report._cells.values() if cell.data_type == "f")
+    assert any(str(entry.sqref) == "G5:J9" for entry in report.conditional_formatting)

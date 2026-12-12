@@ -225,3 +225,80 @@ def apply_position_layout(book, records, norm, report_rank, regional_rank, appro
                     parts = ",".join(f"{get_column_letter(col+offset)}{row}" for col in cols)
                     tab.cell(row, other_column + offset).value = f"=MAX(0,{total}{row}-SUM({parts}))"
         place_position_columns(tab, start, stride, last + (2 if stride == 4 else 1), group_names, rank)
+
+
+def make_regional_report_live(sheet, roster, lookup, position_cells, regional_rank, last_row):
+    """Pack positions with staff or vacancies into the leftmost report columns."""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Alignment, Border, PatternFill, Side
+    from openpyxl.utils.cell import quote_sheetname
+
+    ranks = sorted(position_cells, key=lambda cell: regional_rank(cell.value))
+    first_col, stride = 7, 4
+    last_col = first_col + stride * len(ranks) - 1
+    selection_row = 13
+    lookup_name = quote_sheetname(lookup.title)
+    roster_name = quote_sheetname(roster.title)
+
+    def register_range(letter):
+        return f"{roster_name}!${letter}$8:${letter}${last_row}"
+
+    styles = {(row, offset): copy(sheet.cell(row, first_col + offset)._style)
+              for row in range(5, 10) for offset in range(stride)}
+    widths = column_widths(sheet)
+    for region in list(sheet.merged_cells.ranges):
+        if region.min_col >= first_col:
+            sheet.unmerge_cells(str(region))
+    sheet.merge_cells(start_row=3, start_column=first_col, end_row=4, end_column=last_col)
+    sheet["G3"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    sheet.row_dimensions[7].hidden = False
+    sheet.row_dimensions[selection_row].hidden = True
+    sheet.sheet_view.showGridLines = False
+    sheet.auto_filter.ref = None
+
+    # Duplicated position labels are kept out of the lookup by template_book.
+    helper = get_column_letter(last_col + 2)
+    lookup_index = get_column_letter(last_col + 3)
+    for slot, position in enumerate(ranks, 1):
+        base = [register_range("B"), "$A$7", register_range("D"), "$B$7",
+                register_range("F"), f"{lookup_name}!$G${position.row}"]
+        employed = "COUNTIFS(" + ",".join([*base, register_range("M"), '">0"', register_range("J"), '">0"']) + ")"
+        vacancies = ["COUNTIFS(" + ",".join([*base, register_range("J"), f"{lookup_name}!$E${row}"]) + ")"
+                     for row in range(9, 13)]
+        sheet[f"{helper}{slot}"] = f'=IF({"+".join([employed, *vacancies])}>0,{slot},"")'
+        sheet[f"{lookup_index}{slot}"] = position.row
+    sheet.column_dimensions[helper].hidden = True
+    sheet.column_dimensions[lookup_index].hidden = True
+    active_positions = f"${helper}$1:${helper}${len(ranks)}"
+    position_rows = f"${lookup_index}$1:${lookup_index}${len(ranks)}"
+
+    # The slot columns must stay available for future edits. Their unused cells are visually blank.
+    blank_fill = PatternFill("solid", fgColor="FFFFFF")
+    white = Side(style="thin", color="FFFFFF")
+    blank_border = Border(left=white, right=white, top=white, bottom=white)
+    for slot in range(1, len(ranks) + 1):
+        column = first_col + stride * (slot - 1)
+        start = get_column_letter(column)
+        end = get_column_letter(column + stride - 1)
+        identifier = f"${start}${selection_row}"
+        sheet.cell(selection_row, column).value = f"=IFERROR(INDEX({position_rows},SMALL({active_positions},{slot})),0)"
+        for offset in range(stride):
+            idx = column + offset
+            letter = get_column_letter(idx)
+            hide_column(sheet, idx, widths, False)
+            for row in range(5, 10):
+                sheet.cell(row, idx).value = None
+                sheet.cell(row, idx)._style = copy(styles[row, offset])
+            sheet[f"{letter}6"] = f'=IF({identifier}=0,"",{lookup_name}!$E${5 + offset})'
+            criteria = [register_range("B"), "$A7", register_range("D"), "$B7",
+                        register_range("F"), f"INDEX({lookup_name}!$G:$G,{identifier})",
+                        register_range("M"), '">0"', register_range("J"), f"{letter}$6"]
+            count = "COUNTIFS(" + ",".join(criteria) + ")"
+            sheet[f"{letter}7"] = f'=IF({identifier}=0,"",{count})'
+            sheet[f"{letter}8"] = f'=IF({identifier}=0,"",{letter}7)'
+        sheet.merge_cells(f"{start}5:{end}5")
+        sheet.merge_cells(f"{start}9:{end}9")
+        sheet[f"{start}5"] = f'=IF({identifier}=0,"",INDEX({lookup_name}!$G:$G,{identifier}))'
+        sheet[f"{start}9"] = f'=IF({identifier}=0,"",SUM({start}8:{end}8))'
+        sheet.conditional_formatting.add(f"{start}5:{end}9", FormulaRule(
+            formula=[f"{identifier}=0"], fill=blank_fill, border=blank_border))

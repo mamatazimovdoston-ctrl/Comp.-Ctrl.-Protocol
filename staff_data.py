@@ -18,7 +18,7 @@ from openpyxl.styles import Font, PatternFill
 from copy import copy
 from secrets import token_urlsafe
 from openpyxl.utils.cell import column_index_from_string
-from staff_layout import apply_position_layout, column_widths, hide_column
+from staff_layout import apply_position_layout, column_widths, hide_column, make_regional_report_live
 from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.workbook.protection import WorkbookProtection
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -904,6 +904,12 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
     report_tab = book.active
     if script or (layout and custom_key is None):
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
+    if custom_key is None and not print_report:
+        lookup = book.worksheets[-1]
+        _, position_range = next(book.defined_names["лавозим"].destinations)
+        position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
+        make_regional_report_live(book.worksheets[2], book.worksheets[0], lookup, position_cells,
+                                  roster_position_rank, REGISTER_LAST_ROW)
     if custom_key is None and layout:
         tabs = list(book.worksheets[:9])
         for index, tab in enumerate(tabs):
