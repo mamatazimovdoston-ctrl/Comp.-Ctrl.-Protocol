@@ -702,6 +702,9 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert register["AE8"].value == 2 and register["AG8"].value == "Iqtisodiyot"
     assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AH")
     assert "COUNTIFS" in register["AD4"].value and register["AG4"].value == "=AD4-SUM(AE4:AF4)"
+    for cell in ("AD4", "AE4", "AF4"):
+        assert '"<>Oliy yuridik bakalavr"' in register[cell].value
+        assert '"<>Oliy yuridik MAGISTR"' in register[cell].value
     assert register["AH6"].value == "Smena" and register["AH8"].value == "Kunduz"
     assert any("AH8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, unknown = data.read_import(ref, custom, [])

@@ -1138,9 +1138,11 @@ def add_study_columns(roster, script, custom_count):
         roster.add_data_validation(validation)
         validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")
 
-    education = convert("Олий юридик бакалавр", script)
-    eligible = f'$E$8:$E${REGISTER_LAST_ROW},"<>",$J$8:$J${REGISTER_LAST_ROW},">0",' \
-               f'$N$8:$N${REGISTER_LAST_ROW},"<>",$N$8:$N${REGISTER_LAST_ROW},"<>{education}"'
+    education_range = f"$N$8:$N${REGISTER_LAST_ROW}"
+    legal_degrees = ("Олий юридик бакалавр", "Олий юридик МАГИСТР")
+    exclusions = ",".join(f'{education_range},"<>{convert(degree, script)}"' for degree in legal_degrees)
+    eligible = (f'$E$8:$E${REGISTER_LAST_ROW},"<>",$J$8:$J${REGISTER_LAST_ROW},">0",'
+                f'{education_range},"<>",{exclusions}')
     roster["AD4"] = f"=COUNTIFS({eligible})"
     for col, status in zip(("AE", "AF"), STUDY_STATUSES):
         roster[f"{col}4"] = f'=COUNTIFS({eligible},$AF$8:$AF${REGISTER_LAST_ROW},"{convert(status, script)}")'
