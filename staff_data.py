@@ -1009,8 +1009,8 @@ def add_attestation_reminders(roster, script):
         due = f'EDATE({start},{months})'
         status = f'IF({no_attestation},{initial},{repeat})'
         elapsed = f'IF(INT($C$5)={due},{due_today},(INT($C$5)-{due})&{overdue_days})'
-        source = (f'IF({no_attestation},{label("I санаси + 6 ой")},'
-                  f'IF({repeat_soon},{label("U санаси + 6 ой")},{label("U санаси + 3 йил")}))')
+        source = (f'IF({no_attestation},"I "&{label("санаси + 6 ой")},'
+                  f'"U "&IF({repeat_soon},{label("санаси + 6 ой")},{label("санаси + 3 йил")}))')
         valid = f'IFERROR(AND(ISNUMBER({start}),{start}>0,INT($C$5)>={due}),FALSE)'
         reminder = roster[f"Z{row}"]
         reminder.value = f'=IF(AND({eligible},{valid}),{status}&CHAR(10)&{elapsed}&" · "&{source},"")'
