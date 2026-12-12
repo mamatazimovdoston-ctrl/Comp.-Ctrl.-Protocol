@@ -925,6 +925,8 @@ def add_rank_reminders(roster, script):
 
     management = label("Бошқарув ходими")
     archive = label("Архив мудири")
+    registry_head = label("Девонхона мудири")
+    qualification_secretary = label("Малака ҳайъати котиби")
     education = [label(title) for title in ("Олий юридик бакалавр", "Олий, юридик бўлмаган бакалавр")]
     fit = label("Лойиқ")
     no_rank = label("Даражаси йўқ")
@@ -945,19 +947,25 @@ def add_rank_reminders(roster, script):
     reminder_column.hidden = True
     # Allow opening the hidden reminder on a protected sheet.
     roster.protection.formatColumns = False
+    reminder_alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
     for row in range(8, REGISTER_LAST_ROW + 1):
         eligible = (f'AND(ISNUMBER(J{row}),J{row}>0,G{row}={management},F{row}<>{archive},'
                     f'OR(N{row}={education[0]},N{row}={education[1]}),V{row}={fit})')
         current = f"O{row}"
         issued = f"P{row}"
-        due = f"EDATE({issued},36)"
-        can_promote = f"AND(C{row}={regional_court},OR({current}={second},{current}={third}))"
+        appointed = f"I{row}"
+        due = f"EDATE(MAX({appointed},{issued}),36)"
+        uncapped = f"AND(F{row}<>{registry_head},F{row}<>{qualification_secretary})"
+        can_promote = f"AND(C{row}={regional_court},OR({current}={third},AND({current}={second},{uncapped})))"
         next_rank = f"IF({current}={third},{second},{first})"
         overdue = f'IF($C$5={due},{today_label},($C$5-{due})&{days_label})'
-        elevated = f'{promote}&" — "&{next_rank}&" · "&{overdue}'
-        deadline = f'IF(IFERROR(AND(ISNUMBER({issued}),{issued}>0,{issued}<=$C$5),FALSE),IF($C$5>={due},{elevated},""),{check_date})'
-        roster[f"Y{row}"] = (f'=IF({eligible},IF({current}={no_rank},{issue}&" — "&{third},'
-                           f'IF({can_promote},{deadline},"")),"")')
+        elevated = f'{promote}&CHAR(10)&{next_rank}&" · "&{overdue}'
+        valid_dates = ",".join(f"ISNUMBER({cell}),{cell}>0,{cell}<=$C$5" for cell in (appointed, issued))
+        deadline = f'IF(IFERROR(AND({valid_dates}),FALSE),IF($C$5>={due},{elevated},""),{check_date})'
+        reminder = roster[f"Y{row}"]
+        reminder.value = (f'=IF({eligible},IF({current}={no_rank},{issue}&CHAR(10)&{third},'
+                          f'IF({can_promote},{deadline},"")),"")')
+        reminder.alignment = reminder_alignment
 
     area = f"Y8:Y{REGISTER_LAST_ROW}"
     red = Font(bold=True, color="9C1726")
