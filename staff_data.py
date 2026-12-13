@@ -64,6 +64,9 @@ STUDY_FIELDS = [
     ("study_status", "O‘qish holati", "Ўқиш ҳолати", "choice"),
     ("study_program", "O‘qish yo‘nalishi", "Ўқиш йўналиши", "text"),
     ("study_institution_type", "O‘quv muassasasi turi", "Ўқув муассасаси тури", "choice"),
+    ("study_entry_year", "O‘qishga kirgan yil", "Ўқишга кирган йил", "whole"),
+    ("study_recommendation", "Oliy sud tavsiyasi", "Олий суд тавсияси", "choice"),
+    ("study_recommendation_year", "Tavsiyanoma berilgan yil", "Тавсиянома берилган йил", "whole"),
 ]
 STUDY_INSTITUTION_TYPES = ("Давлат", "Нодавлат", "Хорижий")
 STUDY_STATUSES = ("Ўқияпти", "Ўқимайди", "Маълумот киритилмаган")
@@ -259,6 +262,8 @@ def fields(custom):
 def options(key, record, custom, positions=()):
     if key == "study_status":
         return list(STUDY_STATUSES)
+    if key == "study_recommendation":
+        return ["Ҳа", "Йўқ"]
     if key == "study_institution_type":
         return list(STUDY_INSTITUTION_TYPES)
     if key == "court":
@@ -310,6 +315,10 @@ def clean_value(key, kind, raw, record, custom, positions=()):
     if kind == "whole":
         try:
             number = Decimal(str(raw).strip().replace(",", "."))
+            if key in {"study_entry_year", "study_recommendation_year"}:
+                if number.is_finite() and 1900 <= number <= today().year and number == number.to_integral_value():
+                    return int(number)
+                raise ValueError(f"Yilni 1900–{today().year} oralig‘ida yozing")
             if number.is_finite() and (1 if key == "study_year" else 0) <= number < 10**9 and number == number.to_integral_value():
                 return int(number)
         except InvalidOperation:
@@ -434,6 +443,10 @@ class StaffStore:
             db.execute("CREATE TABLE IF NOT EXISTS staff_positions (key TEXT PRIMARY KEY, label TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS staff_layout (sheet INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS staff_reviews (key TEXT PRIMARY KEY, body TEXT NOT NULL, resolved TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS study_submitters (id INTEGER PRIMARY KEY)")
+            db.execute("CREATE TABLE IF NOT EXISTS study_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "sender INTEGER NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', "
+                       "note TEXT, reviewer INTEGER)")
             db.execute("CREATE TABLE IF NOT EXISTS custom_fields (key TEXT PRIMARY KEY, body TEXT NOT NULL)")
 
     def connect(self):
@@ -1113,11 +1126,11 @@ def add_prior_service_columns(roster, script):
 
 def add_study_columns(roster, script, custom_count):
     """Keep study tracking and its live totals on the register sheet."""
-    roster.merge_cells("AD2:AH2")
+    roster.merge_cells("AD2:AK2")
     title = put_value(roster, 2, FIRST_STUDY_COLUMN, convert("Ўқиётган ходимлар", script))
     title._style = copy(roster["V6"]._style)
     totals = ("бўйича жами", "Ўқиётганлар", "Ўқимайди", "Маълумот киритилмаган")
-    for column, (field, width, total) in enumerate(zip(STUDY_FIELDS, (42, 18, 32, 38, 30), (*totals, "")), FIRST_STUDY_COLUMN):
+    for column, (field, width, total) in enumerate(zip(STUDY_FIELDS, (42, 18, 32, 38, 30, 20, 22, 24), (*totals, "", "", "", "")), FIRST_STUDY_COLUMN):
         letter = get_column_letter(column)
         dimension = roster.column_dimensions[letter]
         dimension.min = dimension.max = column
@@ -1132,14 +1145,17 @@ def add_study_columns(roster, script, custom_count):
         for row in range(8, REGISTER_LAST_ROW + 1):
             cell = roster.cell(row, column)
             cell._style = copy(roster["J8"]._style)
-            cell.number_format = "0" if letter == "AE" else "General"
+            cell.number_format = "0" if letter in {"AE", "AI", "AK"} else "General"
 
     for validation, letter in (
         (DataValidation(type="whole", operator="between", formula1="1", formula2=str(10**9 - 1),
                         allow_blank=True, showErrorMessage=True), "AE"),
         *((DataValidation(type="list", formula1='"' + ",".join(convert(value, script) for value in choices) + '"',
                           allow_blank=True, showErrorMessage=True), letter)
-          for letter, choices in (("AF", STUDY_STATUSES), ("AH", STUDY_INSTITUTION_TYPES))),
+          for letter, choices in (("AF", STUDY_STATUSES), ("AH", STUDY_INSTITUTION_TYPES),
+                                  ("AJ", options("study_recommendation", {}, [])))),
+        *((DataValidation(type="whole", operator="between", formula1="1900", formula2="YEAR($C$5)",
+                          allow_blank=True, showErrorMessage=True), letter) for letter in ("AI", "AK")),
     ):
         roster.add_data_validation(validation)
         validation.add(f"{letter}8:{letter}{REGISTER_LAST_ROW}")

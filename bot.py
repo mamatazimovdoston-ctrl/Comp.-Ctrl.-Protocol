@@ -12,12 +12,13 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, KeyboardButton, ReplyKeyboardMarkup, FSInputFile, BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
-from config import BOT_TOKEN, TEMPLATE, MAX_IMAGE_BYTES, SESSION_SECONDS, ALLOWED_USER_IDS, SOFFICE
+from config import STUDY_ADMIN_ID, BOT_TOKEN, TEMPLATE, MAX_IMAGE_BYTES, SESSION_SECONDS, ALLOWED_USER_IDS, SOFFICE
 from document_generator import Record, validate_text, parse_date, uz_date, filename, generate_docx, to_pdf
 from image_processor import prepare_options
 from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
+from study_requests import StudyRequests
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, StaffMenu
 
 NEW='📝 Yangi bayonnoma yaratish'; SAMPLE='📄 Bayonnoma namunasini ko‘rish'; HELP='ℹ️ Yordam'
@@ -109,6 +110,7 @@ workers=asyncio.Semaphore(2)
 dp=Dispatcher()
 pdf_tools: PdfTools | None = None
 staff_menu: StaffMenu | None = None
+study_requests: StudyRequests | None = None
 
 
 def main_menu():
@@ -148,6 +150,18 @@ async def handle(m):
     uid=m.from_user.id
     if m.chat.type!=ChatType.PRIVATE:
         await m.answer('Botdan shaxsiy chatda foydalaning.');return
+    if study_requests is not None:
+        study_text = staff_menu.canonical_text(uid, m.text or "") if staff_menu else (m.text or "")
+        try:
+            if await study_requests.handle(m, uid, study_text):
+                return
+        except Exception as exc:
+            logging.error("Study request failure: %s", type(exc).__name__)
+            await m.answer("Ariza amalini bajarib bo‘lmadi. Qayta urinib ko‘ring.")
+            return
+        if uid == study_requests.admin and study_text == "Xodimlar menyusi" and uid not in staff_menu.sessions:
+            await staff_menu.main(m, uid, "latin")
+            return
     if ALLOWED_USER_IDS and uid not in ALLOWED_USER_IDS:
         await m.answer('Bu botdan foydalanishga ruxsat berilmagan.');return
     text=m.text or ''
@@ -387,7 +401,7 @@ async def expire_sessions():
 async def main():
     if not BOT_TOKEN: raise SystemExit('BOT_TOKEN topilmadi. .env yoki Railway Variables orqali kiriting.')
     if not TEMPLATE.is_file(): raise SystemExit('Word shabloni topilmadi.')
-    global pdf_tools, staff_menu
+    global pdf_tools, staff_menu, study_requests
     staff_db_path = os.getenv("STAFF_DB_PATH")
     mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
     if not staff_db_path and mount and Path(mount).is_mount():
@@ -395,6 +409,9 @@ async def main():
     if staff_db_path and ALLOWED_USER_IDS:
         try:
             staff_menu = StaffMenu(StaffStore(Path(staff_db_path)))
+            if STUDY_ADMIN_ID in ALLOWED_USER_IDS:
+                study_requests = StudyRequests(staff_menu.store, STUDY_ADMIN_ID)
+                staff_menu.study_admin = STUDY_ADMIN_ID
             print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
         except (OSError, ValueError, sqlite3.Error) as exc:
             logging.error("Xodimlar bazasini ochib bo‘lmadi: %s", type(exc).__name__)
@@ -420,6 +437,7 @@ async def main():
                 pass
             pdf_tools = None
             staff_menu = None
+            study_requests = None
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING)

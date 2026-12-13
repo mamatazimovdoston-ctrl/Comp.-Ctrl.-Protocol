@@ -268,7 +268,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert register["J9"].value is None
     assert register.protection.sheet and book.security.lockStructure
     assert not register.protection.autoFilter
-    assert register.auto_filter.ref == "A7:AH5048"
+    assert register.auto_filter.ref == "A7:AK5048"
     assert register.auto_filter.ref.startswith("A7:")
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     for i, (tab, original) in enumerate(zip(book, template)):
@@ -276,7 +276,7 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
             continue
         expected = {str(region) for region in original.merged_cells.ranges}
         if i == 0:
-            expected.update(("AA6:AC6", "AD2:AH2"))
+            expected.update(("AA6:AC6", "AD2:AK2"))
         assert {str(region) for region in tab.merged_cells.ranges} == expected
     assert register["X212"].value.startswith("=IF(") and "#REF!" not in register["X212"].value
     assert book["Ёши"]["F6"].data_type == "f"
@@ -668,7 +668,8 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     with_service = active | {"prior_court_days": 0, "prior_court_months": 8, "prior_court_years": 1}
     with_study = with_service | {"study_institution": "Samarqand davlat universiteti", "study_year": 2,
                                  "study_status": "Ўқияпти", "study_program": "Iqtisodiyot",
-                                 "study_institution_type": "Нодавлат"}
+                                 "study_institution_type": "Нодавлат", "study_entry_year": 2023,
+                                 "study_recommendation": "Ҳа", "study_recommendation_year": 2022}
     ref = data.export_xlsx([with_study], custom, script="latin")
     register = load_workbook(BytesIO(ref)).active
     assert register["Y6"].value == "Mansab darajasi berish muddati kelganlar"
@@ -701,7 +702,7 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
     assert not register["AA8"].protection.locked
     assert register["AD8"].value == "Samarqand davlat universiteti"
     assert register["AE8"].value == 2 and register["AG8"].value == "Iqtisodiyot"
-    assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AI")
+    assert not register["AG8"].protection.locked and register.auto_filter.ref.startswith("A7:AL")
     assert "COUNTIFS" in register["AD4"].value and register["AG4"].value == "=AD4-SUM(AE4:AF4)"
     for cell in ("AD4", "AE4", "AF4"):
         assert '"<>Oliy yuridik bakalavr"' in register[cell].value
@@ -714,9 +715,49 @@ def test_hidden_rank_reminders_leave_register_print_area_and_custom_fields_intac
         formula = register[f"{column}4"].value
         assert f'$AH$8:$AH${data.REGISTER_LAST_ROW},"{institution_type}"' in formula
         assert '"<>Oliy yuridik MAGISTR"' in formula
-    assert register["AI6"].value == "Smena" and register["AI8"].value == "Kunduz"
-    assert any("AI8" in rule for rule in register.data_validations.dataValidation)
+    assert [register[f"{col}8"].value for col in ("AI", "AJ", "AK")] == [2023, "Ha", 2022]
+    assert register["AL6"].value == "Smena" and register["AL8"].value == "Kunduz"
+    assert any("AL8" in rule for rule in register.data_validations.dataValidation)
     parsed, issues, errors, unknown = data.read_import(ref, custom, [])
     assert not issues and not errors and not unknown and parsed == [with_study]
     assert data.import_changes(parsed, [active]) == ({0: with_study}, [])
     assert data.import_changes([active], [with_service]) == ({}, [])
+
+
+def test_study_request_requires_explicit_review_and_updates_only_selected_row(tmp_path):
+    import json
+    from contextlib import closing
+    from unittest.mock import AsyncMock
+
+    from study_requests import ENTRY, SEND, StudyRequests, review_request
+
+    store = data.StaffStore(tmp_path / "staff.sqlite3")
+    employee, _ = records()
+    store.save(employee)
+    original = store.records()[0]
+    menu = StudyRequests(store, 100)
+    message = AsyncMock()
+
+    async def submit():
+        await menu.handle(message, 100, "/oqish_ruxsat 200")
+        assert menu.allowed(200) and not menu.allowed(300)
+        await menu.handle(message, 200, ENTRY)
+        for value in ("Tuzatilgan Anvar Akmal", employee["court"], "Sinov universiteti", "2023", "4",
+                      "Huquq", "Davlat", "Ha", "2022", SEND):
+            await menu.handle(message, 200, value)
+        await menu.open_review(message, 1)
+        assert menu.reviews[100]["target"] is None
+
+    asyncio.run(submit())
+    assert store.records() == [original]
+    with closing(store.connect()) as db:
+        sender, body, status = db.execute("SELECT sender, body, status FROM study_requests").fetchone()
+        assert (sender, status) == (200, "pending")
+        assert json.loads(body)["study_recommendation_year"] == 2022
+    review_request(store, 1, 100, target=original, updated_name="Tuzatilgan Anvar Akmal")
+    [(identifier, updated)] = store.records()
+    assert identifier == original[0] and updated["name"] == "Tuzatilgan Anvar Akmal"
+    assert updated["study_entry_year"] == 2023 and updated["study_recommendation_year"] == 2022
+    import pytest
+    with pytest.raises(ValueError, match="avval ko‘rib"):
+        review_request(store, 1, 100, target=original)

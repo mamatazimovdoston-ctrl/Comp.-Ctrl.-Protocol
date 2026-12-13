@@ -119,6 +119,7 @@ class StaffMenu:
     def __init__(self, store):
         self.store = store
         self.sessions = {}
+        self.study_admin = None
         self.report_render_lock = asyncio.Lock()
 
     async def open(self, message, uid):
@@ -135,7 +136,8 @@ class StaffMenu:
         if isinstance(message, LocalizedMessage):
             message = message.original
         await LocalizedMessage(message, session).answer("Xodimlar boshqaruvi", reply_markup=keys(
-            [LIST, NEW, VACANT, NEEDS_REVIEW, REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
+            [LIST, NEW, VACANT, NEEDS_REVIEW, *(["O‘qish arizalari"] if uid == self.study_admin else []),
+             REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
 
     async def paged(self, message, session, heading, rows, extras=()):
         session.items = rows
