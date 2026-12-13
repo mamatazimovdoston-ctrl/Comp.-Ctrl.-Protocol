@@ -20,6 +20,7 @@ from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
 from study_requests import StudyRequests
+from reserve_protocol import ENTRY as RESERVE_ENTRY, ReserveProtocol
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
 NEW='📝 Yangi bayonnoma yaratish'; SAMPLE='📄 Bayonnoma namunasini ko‘rish'; HELP='ℹ️ Yordam'
@@ -112,12 +113,19 @@ dp=Dispatcher()
 pdf_tools: PdfTools | None = None
 staff_menu: StaffMenu | None = None
 study_requests: StudyRequests | None = None
+reserve_protocol = ReserveProtocol(TEMPLATE.parent)
 
 
 def main_menu():
     if staff_menu is not None:
-        return keyboard([NEW], [ENTRY, STAFF_ENTRY], [SAMPLE, HELP])
-    return MENU
+        rows = [[NEW], [ENTRY, STAFF_ENTRY]]
+    elif reserve_protocol.ready:
+        rows = [[NEW], [ENTRY]]
+    else:
+        return MENU
+    if reserve_protocol.ready:
+        rows.append([RESERVE_ENTRY])
+    return keyboard(*rows, [SAMPLE, HELP])
 
 async def ask(m,s):
     await m.answer(QUESTIONS[s.step],reply_markup=keyboard([KEEP],[CANCEL]) if s.step==6 else keyboard([CANCEL]))
@@ -168,7 +176,22 @@ async def handle(m):
             return
     if ALLOWED_USER_IDS and uid not in ALLOWED_USER_IDS:
         await m.answer('Bu botdan foydalanishga ruxsat berilmagan.');return
-    text=m.text or ''
+    text=(m.text or '').strip()
+    if text == RESERVE_ENTRY and reserve_protocol.ready:
+        if staff_menu:
+            staff_menu.sessions.pop(uid, None)
+        if pdf_tools and uid in pdf_tools.sessions:
+            pdf_tools.sessions[uid].active = False
+    try:
+        if await reserve_protocol.handle(m, uid, text, main_menu):
+            return
+    except ValueError as exc:
+        await m.answer(str(exc))
+        return
+    except Exception as exc:
+        logging.error("Reserve protocol failure: %s", type(exc).__name__)
+        await m.answer("Bayonnomani shakllantirib bo‘lmadi. Qayta urinib ko‘ring.")
+        return
     s=sessions.get(uid)
     if s and s.busy:
         await m.answer('Hujjatlar tayyorlanmoqda. Iltimos, kuting.');return
