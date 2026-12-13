@@ -742,7 +742,7 @@ def test_study_request_requires_explicit_review_and_updates_only_selected_row(tm
         await menu.handle(message, 100, "/oqish_ruxsat 200")
         assert menu.allowed(200) and not menu.allowed(300)
         await menu.handle(message, 200, ENTRY)
-        for value in ("Tuzatilgan Anvar Akmal", employee["court"], "Sinov universiteti", "2023", "4",
+        for value in ("Tuzatilgan Anvar Akmal", employee["region"], employee["court"], employee["specialty"], "Sinov universiteti", "2023", "4",
                       "Huquq", "Davlat", "Ha", "2022", SEND):
             await menu.handle(message, 200, value)
         await menu.open_review(message, 1)
@@ -784,7 +784,7 @@ def test_desk_invite_is_single_use_and_routes_notifications(tmp_path):
         await menu.handle(desk_message, 300, start, desk=True)
         assert not menu.allowed(300)
         await menu.handle(desk_message, 200, ENTRY, desk=True)
-        for value in ("Sinov Xodim", "Samarqand V.S", "Sinov universiteti", "2023", "2", "Huquq", "Davlat", "Yo‘q", SEND):
+        for value in ("Sinov Xodim", "Samarqand", "Samarqand V.S", "Jinoyat", "Sinov universiteti", "2023", "2", "Huquq", "Davlat", "Yo‘q", SEND):
             await menu.handle(desk_message, 200, value, desk=True)
         menu.main_bot.send_message.assert_awaited_once()
         await menu.open_review(admin_message, 1)
@@ -793,3 +793,22 @@ def test_desk_invite_is_single_use_and_routes_notifications(tmp_path):
         menu.desk_bot.send_message.assert_awaited_once_with(200, "Ariza #1 tuzatishga qaytarildi: Sud nomini tekshiring")
 
     asyncio.run(flow())
+
+
+
+def test_study_matching_is_script_independent_and_checks_court_specialty(tmp_path):
+    from study_requests import StudyRequests
+
+    menu = StudyRequests(data.StaffStore(tmp_path / "matching.sqlite3"), 100)
+    employee, _ = records()
+    employee["name"] = "Маматазимов Достон Шунқор ўғли"
+    other = employee | {"specialty": "Фуқаролик"}
+    rows = [(1, employee), (2, other)]
+    values = {"name": "Mamatazimov Doston Shunqor o‘g‘li", "region": "Samarqand",
+              "court": "Samarqand V.S", "specialty": "Jinoyat"}
+    assert menu.matches(values, rows) == [(1, employee)]
+    assert not menu.matches(values | {"name": "Mamatazimov Doston Shunkor o‘g‘li"}, rows)
+    assert menu.matches({"name": values["name"], "court": "Samarqand viloyat sudi"}, rows) == rows
+    menu.store.save(employee)
+    state = {}
+    assert "/oqish_tanla" in menu.show_candidates(state, "Mamatazimov Doston Shunkor o‘g‘li")

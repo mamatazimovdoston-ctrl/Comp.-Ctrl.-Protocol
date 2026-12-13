@@ -1,6 +1,7 @@
 """Study requests with restricted submission and explicit review."""
 import json
 import logging
+from difflib import SequenceMatcher
 import time
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -24,7 +25,9 @@ CONFIRM_RENAME = "Ha, jadvaldagi F.I.O.ni yangilash"
 RETURN = "Tuzatishga qaytarish"
 FIELDS = (
     ("name", "Xodimning familiyasi, ismi va otasining ismini yozing.", "text"),
-    ("court", "Xodim ishlaydigan sud nomini yozing.", "text"),
+    ("region", "B · Xodim hududini tanlang.", "choice"),
+    ("court", "C · Xodim ishlaydigan sudni tanlang.", "choice"),
+    ("specialty", "D · Sud ixtisosligini tanlang.", "choice"),
     ("study_institution", "O‘quv muassasasi nomini yozing.", "text"),
     ("study_entry_year", "O‘qishga kirgan yilni yozing.", "whole"),
     ("study_year", "Hozirgi kurs raqamini yozing.", "whole"),
@@ -123,7 +126,7 @@ class StudyRequests:
 
     def summary(self, values):
         return "\n".join(f"{label}: {convert(str(values[key]), 'latin')}" for key, label in
-                          [("name", "Xodim"), ("court", "Sud"), *((key, title) for key, title, _, _ in data.STUDY_FIELDS)]
+                          [("name", "Xodim"), ("region", "Hudud"), ("court", "Sud"), ("specialty", "Sud ixtisosligi"), *((key, title) for key, title, _, _ in data.STUDY_FIELDS)]
                           if key in values)
 
     async def prompt(self, message, draft):
@@ -132,15 +135,37 @@ class StudyRequests:
             await message.answer(self.summary(values), reply_markup=keys([SEND, CANCEL]))
             return
         key, prompt, kind = FIELDS[index]
-        choices = [convert(value, "latin") for value in data.options(key, {}, [])] if kind == "choice" else []
+        choices = [convert(value, "latin") for value in data.options(key, values, [])] if kind == "choice" else []
         await message.answer(prompt, reply_markup=keys([*choices, CANCEL]))
 
     def matches(self, values, records):
-        court = data.norm(convert(values["court"], "latin"))
+        court = data.norm(values.get("court"))
+        region = data.norm(values.get("region"))
+        # Legacy requests stored a free-text court name.
+        if not region and court == data.norm("Самарқанд вилоят суди"):
+            court = data.norm("Самарқанд В.С")
+        specialty = data.norm(values.get("specialty"))
         name = name_key(values["name"])
         return [(key, record) for key, record in records
                 if not data.vacant(record) and name_key(record.get("name")) == name
-                and data.norm(convert(record.get("court") or "", "latin")) == court]
+                and data.norm(record.get("court")) == court
+                and (not region or data.norm(record.get("region")) == region)
+                and (not specialty or data.norm(record.get("specialty")) == specialty)]
+
+    def show_candidates(self, state, query):
+        key_name = name_key(query)
+        matches = []
+        for key, record in self.store.records():
+            candidate = name_key(record.get("name"))
+            if data.vacant(record) or not candidate:
+                continue
+            score = 1 if key_name in candidate else SequenceMatcher(None, key_name, candidate).ratio()
+            if score >= 0.78:
+                matches.append((score, key, record))
+        matches.sort(key=lambda entry: -entry[0])
+        state["matches"] = {key: record for _, key, record in matches[:10]}
+        return "\n".join(f"/oqish_tanla {key} · {record_label(record)}"
+                         for key, record in state["matches"].items())
 
     async def open_review(self, message, request_id):
         with closing(self.store.connect()) as db:
@@ -162,7 +187,11 @@ class StudyRequests:
     async def review_actions(self, message, state):
         target = state.get("target")
         if target is None:
-            await message.answer("Mavjud qatorni topish uchun /oqish_top F.I.O. deb yozing.",
+            candidates = self.show_candidates(state, state["values"]["name"])
+            hint = "Mavjud qatorni topish uchun /oqish_top F.I.O. deb yozing."
+            if candidates:
+                hint = f"Tekshirish uchun o‘xshash yozuvlar:\n{candidates}\n\n{hint}"
+            await message.answer(hint,
                                  reply_markup=keys([RETURN, QUEUE, CANCEL]))
             return
         record = target[1]
@@ -231,7 +260,7 @@ class StudyRequests:
                 return True
             key, _, kind = FIELDS[index]
             try:
-                value = data.clean_value(key, kind, text, {}, [])
+                value = data.clean_value(key, kind, text, values, [])
                 if value is None or (key == "name" and len(value.split()) < 2):
                     raise ValueError("So‘ralgan ma’lumotni to‘liq kiriting.")
                 if key == "study_recommendation_year" and value > values["study_entry_year"]:
@@ -282,11 +311,7 @@ class StudyRequests:
             elif state and command == "/oqish_top":
                 if len(name_key(arg)) < 2:
                     raise ValueError("F.I.O. yoki uning bir qismini yozing.")
-                matches = [(key, record) for key, record in self.store.records()
-                           if not data.vacant(record) and name_key(arg) in name_key(record.get("name"))]
-                state["matches"] = dict(matches[:10])
-                await message.answer("\n".join(f"/oqish_tanla {key} · {record_label(record)}"
-                                                for key, record in matches[:10]) or "Mos xodim topilmadi.")
+                await message.answer(self.show_candidates(state, arg) or "Mos xodim topilmadi.")
             elif state and command == "/oqish_tanla":
                 key = int(arg)
                 if key not in state.get("matches", {}):

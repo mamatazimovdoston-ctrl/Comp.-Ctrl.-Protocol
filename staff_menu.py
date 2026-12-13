@@ -1,6 +1,7 @@
 """Private Telegram menu for the staff register."""
 import asyncio
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -56,7 +57,8 @@ def button_key(text):
 
 
 class LocalizedMessage:
-    def __init__(self, original, session):
+    def __init__(self, original, session, preserve_commands=False):
+        self.preserve_commands = preserve_commands
         self.original = original
         self.session = session
         self.text = session.button_labels.get(button_key(original.text), original.text)
@@ -75,7 +77,12 @@ class LocalizedMessage:
                     mapping[button_key(label)] = button.text
                     button.text = label
             self.session.button_labels = mapping
-        return await self.original.answer(convert(text, script), **kwargs)
+        if self.preserve_commands:
+            pieces = re.split(r"(https?://[^\s]+|(?<!\w)/[a-z_]+)", text)
+            text = "".join(part if index % 2 else convert(part, script) for index, part in enumerate(pieces))
+        else:
+            text = convert(text, script)
+        return await self.original.answer(text, **kwargs)
 
 
 

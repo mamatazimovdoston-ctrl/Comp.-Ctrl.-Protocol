@@ -20,7 +20,7 @@ from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
 from study_requests import StudyRequests
-from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, StaffMenu
+from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
 NEW='📝 Yangi bayonnoma yaratish'; SAMPLE='📄 Bayonnoma namunasini ko‘rish'; HELP='ℹ️ Yordam'
 KEEP='🖼 Namunadagi rasmni qoldirish'; MAKE='✅ Bayonnomani tayyorlash'; EDIT='✏️ Tahrirlash'; CANCEL='❌ Bekor qilish'
@@ -154,7 +154,10 @@ async def handle(m):
     if study_requests is not None:
         study_text = staff_menu.canonical_text(uid, m.text or "") if staff_menu else (m.text or "")
         try:
-            if await study_requests.handle(m, uid, study_text):
+            staff_session = staff_menu.sessions.get(uid) if staff_menu else None
+            study_message = (LocalizedMessage(m, staff_session, preserve_commands=True)
+                             if staff_session and uid == study_requests.admin else m)
+            if await study_requests.handle(study_message, uid, study_text):
                 return
         except Exception as exc:
             logging.error("Study request failure: %s", type(exc).__name__)
