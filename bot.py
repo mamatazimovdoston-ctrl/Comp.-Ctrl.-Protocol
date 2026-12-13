@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import AsyncExitStack
 import logging
 import os
 import sqlite3
@@ -308,6 +309,16 @@ async def route(m: Message):
         await m.answer('Oldingi so‘rov bajarilmoqda. Iltimos, kuting.');return
     upload_target = (file_session.mode, file_session.selected_group) if queued_upload else None
     async with lock:
+        if study_requests and study_requests.desk_bot and m.bot.id == study_requests.desk_bot.id:
+            if m.chat.type != ChatType.PRIVATE:
+                await m.answer("Botdan shaxsiy chatda foydalaning.")
+                return
+            try:
+                await study_requests.handle(m, uid, m.text or "", desk=True)
+            except Exception as exc:
+                logging.error("Desk request failure: %s", type(exc).__name__)
+                await m.answer("Amal bajarilmadi. Qayta urinib ko‘ring.")
+            return
         if queued_upload and (not file_session.active or (file_session.mode, file_session.selected_group) != upload_target):
             await m.answer('Faylni qabul qilish bo‘limi o‘zgardi. Amalni tanlab, faylni qayta yuboring.')
             return
@@ -315,6 +326,9 @@ async def route(m: Message):
 
 @dp.callback_query(F.data.startswith('doc:'))
 async def document_action(q: CallbackQuery):
+    if study_requests and study_requests.desk_bot and q.bot.id == study_requests.desk_bot.id:
+        await q.answer()
+        return
     parts=(q.data or '').split(':')
     if len(parts)!=3 or parts[2] not in {*SCRIPTS,'delete'}:
         await q.answer('Tugma noto‘g‘ri.',show_alert=True);return
@@ -358,6 +372,9 @@ async def document_action(q: CallbackQuery):
 
 @dp.callback_query(F.data.startswith(('add:', 'pg:', 'pq:')))
 async def pdf_result_action(q: CallbackQuery):
+    if study_requests and study_requests.desk_bot and q.bot.id == study_requests.desk_bot.id:
+        await q.answer()
+        return
     uid = q.from_user.id
     if not pdf_tools or not isinstance(q.message, Message) or q.message.chat.type != ChatType.PRIVATE:
         await q.answer('Botdan shaxsiy chatda foydalaning.', show_alert=True)
@@ -423,10 +440,27 @@ async def main():
         )
         cleanup = asyncio.create_task(expire_sessions())
         try:
-            async with Bot(BOT_TOKEN) as bot:
+            async with AsyncExitStack() as stack:
+                bot = await stack.enter_async_context(Bot(BOT_TOKEN))
+                bots = [bot]
+                desk_token = os.getenv("DESK_BOT_TOKEN", "").strip()
+                if study_requests and desk_token:
+                    study_requests.main_bot = bot
+                    try:
+                        desk = await stack.enter_async_context(Bot(desk_token))
+                        profile = await desk.get_me()
+                        if (profile.username or "").casefold() != "courthrdesk_bot":
+                            raise ValueError("Unexpected Desk username")
+                        await desk.delete_webhook(drop_pending_updates=False)
+                        study_requests.desk_bot = desk
+                        study_requests.desk_username = profile.username
+                        bots.append(desk)
+                        print("Court HR Desk ishga tayyor.", flush=True)
+                    except Exception as exc:
+                        logging.error("Desk botni ulab bo‘lmadi: %s", type(exc).__name__)
                 await bot.delete_webhook(drop_pending_updates=True)
                 print('Bayonnoma va Word/PDF bo‘limlari ishga tayyor.', flush=True)
-                await dp.start_polling(bot)
+                await dp.start_polling(*bots, close_bot_session=False)
         finally:
             cleanup.cancel()
             sessions.clear()

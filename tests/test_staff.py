@@ -761,3 +761,35 @@ def test_study_request_requires_explicit_review_and_updates_only_selected_row(tm
     import pytest
     with pytest.raises(ValueError, match="avval ko‘rib"):
         review_request(store, 1, 100, target=original)
+
+
+def test_desk_invite_is_single_use_and_routes_notifications(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from study_requests import ENTRY, SEND, StudyRequests
+
+    store = data.StaffStore(tmp_path / "desk.sqlite3")
+    menu = StudyRequests(store, 100)
+    menu.desk_username = "CourtHRDesk_bot"
+    menu.main_bot = AsyncMock()
+    menu.desk_bot = AsyncMock()
+    desk_message = AsyncMock()
+    admin_message = AsyncMock()
+
+    async def flow():
+        link = menu.create_invite()
+        start = "/start " + link.split("?start=", 1)[1]
+        await menu.handle(desk_message, 200, start, desk=True)
+        assert menu.allowed(200)
+        await menu.handle(desk_message, 300, start, desk=True)
+        assert not menu.allowed(300)
+        await menu.handle(desk_message, 200, ENTRY, desk=True)
+        for value in ("Sinov Xodim", "Samarqand V.S", "Sinov universiteti", "2023", "2", "Huquq", "Davlat", "Yo‘q", SEND):
+            await menu.handle(desk_message, 200, value, desk=True)
+        menu.main_bot.send_message.assert_awaited_once()
+        await menu.open_review(admin_message, 1)
+        await menu.handle(admin_message, 100, "Tuzatishga qaytarish")
+        await menu.handle(admin_message, 100, "Sud nomini tekshiring")
+        menu.desk_bot.send_message.assert_awaited_once_with(200, "Ariza #1 tuzatishga qaytarildi: Sud nomini tekshiring")
+
+    asyncio.run(flow())

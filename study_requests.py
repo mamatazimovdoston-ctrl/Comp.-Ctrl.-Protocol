@@ -1,6 +1,9 @@
 """Study requests with restricted submission and explicit review."""
 import json
 import logging
+import time
+from hashlib import sha256
+from secrets import token_urlsafe
 from contextlib import closing
 
 from aiogram.exceptions import TelegramAPIError
@@ -13,6 +16,7 @@ ENTRY = "O‘qish ma’lumotini yuborish"
 QUEUE = "O‘qish arizalari"
 STATUS = "Arizalarim"
 CANCEL = "Bekor qilish"
+INVITE = "Desk botga taklif havolasi"
 SEND = "Adminga yuborish"
 APPROVE = "O‘qish ma’lumotini tasdiqlash"
 RENAME = "Jadvaldagi F.I.O.ni yangilash"
@@ -76,20 +80,44 @@ class StudyRequests:
         self.admin = admin
         self.drafts = {}
         self.reviews = {}
+        self.main_bot = None
+        self.desk_bot = None
+        self.desk_username = None
 
     def allowed(self, uid):
         with closing(self.store.connect()) as db:
             return uid == self.admin or db.execute("SELECT 1 FROM study_submitters WHERE id=?", (uid,)).fetchone()
 
-    async def notify(self, message, target, text):
+    def create_invite(self):
+        token = token_urlsafe(24)
+        digest = sha256(token.encode()).hexdigest()
+        now = int(time.time())
+        with closing(self.store.connect()) as db, db:
+            db.execute("DELETE FROM desk_invites WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO desk_invites VALUES (?, ?)", (digest, now + 86400))
+        return f"https://t.me/{self.desk_username}?start=desk_{token}"
+
+    def redeem_invite(self, token, uid):
+        digest = sha256(token.encode()).hexdigest()
+        with closing(self.store.connect()) as db, db:
+            if not db.execute("DELETE FROM desk_invites WHERE digest=? AND expires>?",
+                              (digest, int(time.time()))).rowcount:
+                return False
+            db.execute("INSERT OR IGNORE INTO study_submitters(id) VALUES (?)", (uid,))
+            return True
+
+    async def notify(self, message, target, text, *, desk=False):
+        bot = self.desk_bot if desk else message.bot
+        if bot is None:
+            return
         try:
-            await message.bot.send_message(target, text)
+            await bot.send_message(target, text)
         except TelegramAPIError:
             LOG.warning("Study request notification failed")
 
     async def notify_admin(self, message, text, label):
         try:
-            await message.bot.send_message(self.admin, text, reply_markup=keys([label, QUEUE]))
+            await (self.main_bot or message.bot).send_message(self.admin, text, reply_markup=keys([label, QUEUE]))
         except TelegramAPIError:
             LOG.warning("Study request admin notification failed")
 
@@ -144,25 +172,37 @@ class StudyRequests:
                              "Arizada ism xato bo‘lsa, shu qatorni tanlab o‘qish ma’lumotini tasdiqlang.",
                              reply_markup=keys([APPROVE, RENAME, RETURN, QUEUE, CANCEL]))
 
-    async def handle(self, message, uid, text):
+    async def handle(self, message, uid, text, *, desk=False):
         command, _, arg = text.partition(" ")
         command = command.split("@", 1)[0]
-        is_admin = uid == self.admin
-        if is_admin and (command.startswith("/oqish_") or text == QUEUE or text.startswith("Ariza #")
+        is_admin = not desk and uid == self.admin
+        if desk and command == "/start":
+            if arg.startswith("desk_") and not self.allowed(uid):
+                if not self.redeem_invite(arg.removeprefix("desk_"), uid):
+                    await message.answer("Taklif havolasi ishlatilgan yoki muddati tugagan. Admindan yangisini oling.")
+                    return True
+            text = "/start"
+        draft_key = (uid, desk)
+        if is_admin and (command.startswith("/oqish_") or text in {QUEUE, INVITE} or text.startswith("Ariza #")
                          or uid in self.reviews):
             return await self.admin_action(message, command, arg.strip(), text)
-        if text not in {ENTRY, STATUS, "/oqish"} and uid not in self.drafts:
-            if text != "/start" or is_admin or not self.allowed(uid):
+        if text not in {ENTRY, STATUS, "/oqish"} and draft_key not in self.drafts:
+            if desk:
+                text = "/start"
+            elif text != "/start" or is_admin or not self.allowed(uid):
                 return False
         if not self.allowed(uid):
-            self.drafts.pop(uid, None)
+            self.drafts.pop(draft_key, None)
+            if desk:
+                await message.answer("Desk botiga kirish uchun asosiy admin yuborgan taklif havolasini oching.")
+                return True
             await message.answer(f"Ariza yuborish ruxsati uchun asosiy adminga Telegram ID raqamingizni bering: {uid}")
             return True
         if text in {"/start", "/oqish", CANCEL}:
-            self.drafts.pop(uid, None)
+            self.drafts.pop(draft_key, None)
             await message.answer("O‘qish arizalari", reply_markup=keys([ENTRY, STATUS]))
         elif text == STATUS:
-            self.drafts.pop(uid, None)
+            self.drafts.pop(draft_key, None)
             with closing(self.store.connect()) as db:
                 rows = db.execute("SELECT id, status, note FROM study_requests WHERE sender=? ORDER BY id DESC LIMIT 10",
                                   (uid,)).fetchall()
@@ -171,23 +211,23 @@ class StudyRequests:
                                             for key, status, note in rows) or "Arizalar yo‘q.",
                                  reply_markup=keys([ENTRY, STATUS]))
         elif text == ENTRY:
-            self.drafts[uid] = (0, {"study_status": data.STUDY_STATUSES[0]})
-            await self.prompt(message, self.drafts[uid])
+            self.drafts[draft_key] = (0, {"study_status": data.STUDY_STATUSES[0], "desk": desk})
+            await self.prompt(message, self.drafts[draft_key])
         else:
-            index, values = self.drafts[uid]
+            index, values = self.drafts[draft_key]
             if index == len(FIELDS):
                 if text == SEND:
                     with closing(self.store.connect()) as db, db:
                         request_id = db.execute("INSERT INTO study_requests(sender,body) VALUES (?,?)",
                                                 (uid, json.dumps(values, ensure_ascii=False))).lastrowid
-                    self.drafts.pop(uid)
+                    self.drafts.pop(draft_key)
                     needs_review = len(self.matches(values, self.store.records())) != 1
                     label = f"Ariza #{request_id}" + (" · ⚠️ Tekshirish kerak" if needs_review else "")
                     await self.notify_admin(message, f"Yangi o‘qish arizasi #{request_id}.", label)
                     await message.answer(f"Ariza #{request_id} yuborildi. Tasdiq kutilmoqda.",
                                          reply_markup=keys([ENTRY, STATUS]))
                 else:
-                    await self.prompt(message, self.drafts[uid])
+                    await self.prompt(message, self.drafts[draft_key])
                 return True
             key, _, kind = FIELDS[index]
             try:
@@ -201,14 +241,19 @@ class StudyRequests:
                 return True
             values[key] = value
             index += 2 if key == "study_recommendation" and value == "Йўқ" else 1
-            self.drafts[uid] = (index, values)
-            await self.prompt(message, self.drafts[uid])
+            self.drafts[draft_key] = (index, values)
+            await self.prompt(message, self.drafts[draft_key])
         return True
 
     async def admin_action(self, message, command, arg, text):
         state = self.reviews.get(self.admin)
         try:
-            if command in {"/oqish_ruxsat", "/oqish_bekor"}:
+            if text == INVITE or command == "/oqish_taklif":
+                if not self.desk_username:
+                    raise ValueError("Desk bot hozir ulanmagan.")
+                link = self.create_invite()
+                await message.answer(f"Devonxona mudiriga yuboring. Havola bir marta ishlaydi, muddati 24 soat.\n{link}")
+            elif command in {"/oqish_ruxsat", "/oqish_bekor"}:
                 if not arg.isascii() or not arg.isdecimal() or not 0 < int(arg) < 2**63:
                     raise ValueError(f"Foydalanish: {command} TELEGRAM_ID")
                 with closing(self.store.connect()) as db, db:
@@ -224,7 +269,7 @@ class StudyRequests:
                 labels = [f"Ariza #{key}" + (" · ⚠️ Tekshirish kerak" if len(self.matches(json.loads(body), records)) != 1 else "")
                           for key, body in rows]
                 await message.answer("Ko‘rib chiqiladigan arizani tanlang." if rows else "Kutilayotgan arizalar yo‘q.",
-                                     reply_markup=keys([*labels, "Xodimlar menyusi"]))
+                                     reply_markup=keys([*labels, *([INVITE] if self.desk_username else []), "Xodimlar menyusi"]))
             elif command == "/oqish_ariza" or text.startswith("Ariza #"):
                 request_id = arg if command == "/oqish_ariza" else text.removeprefix("Ariza #").split()[0]
                 await self.open_review(message, int(request_id))
@@ -271,7 +316,7 @@ class StudyRequests:
                                         updated_name=new_name, note=note)
                 self.reviews.pop(self.admin, None)
                 result = f"Ariza #{state['id']} " + (f"tuzatishga qaytarildi: {note}" if note else "tasdiqlandi.")
-                await self.notify(message, sender, result)
+                await self.notify(message, sender, result, desk=state["values"].get("desk", False))
                 await message.answer(result, reply_markup=keys([QUEUE, "Xodimlar menyusi"]))
             else:
                 return False
