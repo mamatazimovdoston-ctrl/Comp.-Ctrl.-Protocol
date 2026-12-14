@@ -443,7 +443,6 @@ class StaffStore:
             db.execute("CREATE TABLE IF NOT EXISTS staff_positions (key TEXT PRIMARY KEY, label TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS staff_layout (sheet INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS staff_reviews (key TEXT PRIMARY KEY, body TEXT NOT NULL, resolved TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS desk_invites (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS study_submitters (id INTEGER PRIMARY KEY)")
             db.execute("CREATE TABLE IF NOT EXISTS study_requests (id INTEGER PRIMARY KEY AUTOINCREMENT, "
                        "sender INTEGER NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', "

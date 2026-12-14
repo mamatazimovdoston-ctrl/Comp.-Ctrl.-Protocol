@@ -763,7 +763,7 @@ def test_study_request_requires_explicit_review_and_updates_only_selected_row(tm
         review_request(store, 1, 100, target=original)
 
 
-def test_desk_invite_is_single_use_and_routes_notifications(tmp_path):
+def test_desk_is_open_and_routes_notifications(tmp_path):
     from unittest.mock import AsyncMock
 
     from study_requests import ENTRY, SEND, StudyRequests
@@ -777,16 +777,18 @@ def test_desk_invite_is_single_use_and_routes_notifications(tmp_path):
     admin_message = AsyncMock()
 
     async def flow():
-        link = menu.create_invite()
-        start = "/start " + link.split("?start=", 1)[1]
-        await menu.handle(desk_message, 200, start, desk=True)
-        assert menu.allowed(200)
-        await menu.handle(desk_message, 300, start, desk=True)
-        assert not menu.allowed(300)
+        assert not menu.allowed(200)
+        await menu.handle(desk_message, 200, "/start", desk=True)
+        assert desk_message.answer.await_args.args[0] == "O‘qish arizalari"
         await menu.handle(desk_message, 200, ENTRY, desk=True)
         for value in ("Sinov Xodim", "Samarqand", "Samarqand V.S", "Jinoyat", "Sinov universiteti", "2023", "2", "Huquq", "Davlat", "Yo‘q", SEND):
             await menu.handle(desk_message, 200, value, desk=True)
         menu.main_bot.send_message.assert_awaited_once()
+        await menu.handle(desk_message, 300, "Arizalarim", desk=True)
+        assert desk_message.answer.await_args.args[0] == "Arizalar yo‘q."
+        assert not await menu.handle(desk_message, 300, "/oqish_arizalar")
+        await menu.handle(desk_message, 200, "Arizalarim", desk=True)
+        assert "#1" in desk_message.answer.await_args.args[0]
         await menu.open_review(admin_message, 1)
         await menu.handle(admin_message, 100, "Tuzatishga qaytarish")
         await menu.handle(admin_message, 100, "Sud nomini tekshiring")

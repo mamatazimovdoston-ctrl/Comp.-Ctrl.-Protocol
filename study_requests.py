@@ -2,9 +2,6 @@
 import json
 import logging
 from difflib import SequenceMatcher
-import time
-from hashlib import sha256
-from secrets import token_urlsafe
 from contextlib import closing
 
 from aiogram.exceptions import TelegramAPIError
@@ -17,7 +14,8 @@ ENTRY = "O‘qish ma’lumotini yuborish"
 QUEUE = "O‘qish arizalari"
 STATUS = "Arizalarim"
 CANCEL = "Bekor qilish"
-INVITE = "Desk botga taklif havolasi"
+DESK_LINK = "Desk bot havolasi"
+OLD_INVITE = "Desk botga taklif havolasi"
 SEND = "Adminga yuborish"
 APPROVE = "O‘qish ma’lumotini tasdiqlash"
 RENAME = "Jadvaldagi F.I.O.ni yangilash"
@@ -90,24 +88,6 @@ class StudyRequests:
     def allowed(self, uid):
         with closing(self.store.connect()) as db:
             return uid == self.admin or db.execute("SELECT 1 FROM study_submitters WHERE id=?", (uid,)).fetchone()
-
-    def create_invite(self):
-        token = token_urlsafe(24)
-        digest = sha256(token.encode()).hexdigest()
-        now = int(time.time())
-        with closing(self.store.connect()) as db, db:
-            db.execute("DELETE FROM desk_invites WHERE expires <= ?", (now,))
-            db.execute("INSERT INTO desk_invites VALUES (?, ?)", (digest, now + 86400))
-        return f"https://t.me/{self.desk_username}?start=desk_{token}"
-
-    def redeem_invite(self, token, uid):
-        digest = sha256(token.encode()).hexdigest()
-        with closing(self.store.connect()) as db, db:
-            if not db.execute("DELETE FROM desk_invites WHERE digest=? AND expires>?",
-                              (digest, int(time.time()))).rowcount:
-                return False
-            db.execute("INSERT OR IGNORE INTO study_submitters(id) VALUES (?)", (uid,))
-            return True
 
     async def notify(self, message, target, text, *, desk=False):
         bot = self.desk_bot if desk else message.bot
@@ -206,13 +186,9 @@ class StudyRequests:
         command = command.split("@", 1)[0]
         is_admin = not desk and uid == self.admin
         if desk and command == "/start":
-            if arg.startswith("desk_") and not self.allowed(uid):
-                if not self.redeem_invite(arg.removeprefix("desk_"), uid):
-                    await message.answer("Taklif havolasi ishlatilgan yoki muddati tugagan. Admindan yangisini oling.")
-                    return True
             text = "/start"
         draft_key = (uid, desk)
-        if is_admin and (command.startswith("/oqish_") or text in {QUEUE, INVITE} or text.startswith("Ariza #")
+        if is_admin and (command.startswith("/oqish_") or text in {QUEUE, DESK_LINK, OLD_INVITE} or text.startswith("Ariza #")
                          or uid in self.reviews):
             return await self.admin_action(message, command, arg.strip(), text)
         if text not in {ENTRY, STATUS, "/oqish"} and draft_key not in self.drafts:
@@ -220,11 +196,8 @@ class StudyRequests:
                 text = "/start"
             elif text != "/start" or is_admin or not self.allowed(uid):
                 return False
-        if not self.allowed(uid):
+        if not desk and not self.allowed(uid):
             self.drafts.pop(draft_key, None)
-            if desk:
-                await message.answer("Desk botiga kirish uchun asosiy admin yuborgan taklif havolasini oching.")
-                return True
             await message.answer(f"Ariza yuborish ruxsati uchun asosiy adminga Telegram ID raqamingizni bering: {uid}")
             return True
         if text in {"/start", "/oqish", CANCEL}:
@@ -277,11 +250,10 @@ class StudyRequests:
     async def admin_action(self, message, command, arg, text):
         state = self.reviews.get(self.admin)
         try:
-            if text == INVITE or command == "/oqish_taklif":
+            if text in {DESK_LINK, OLD_INVITE} or command == "/oqish_taklif":
                 if not self.desk_username:
                     raise ValueError("Desk bot hozir ulanmagan.")
-                link = self.create_invite()
-                await message.answer(f"Devonxona mudiriga yuboring. Havola bir marta ishlaydi, muddati 24 soat.\n{link}")
+                await message.answer(f"Desk botiga kirish havolasi:\nhttps://t.me/{self.desk_username}")
             elif command in {"/oqish_ruxsat", "/oqish_bekor"}:
                 if not arg.isascii() or not arg.isdecimal() or not 0 < int(arg) < 2**63:
                     raise ValueError(f"Foydalanish: {command} TELEGRAM_ID")
@@ -298,7 +270,7 @@ class StudyRequests:
                 labels = [f"Ariza #{key}" + (" · ⚠️ Tekshirish kerak" if len(self.matches(json.loads(body), records)) != 1 else "")
                           for key, body in rows]
                 await message.answer("Ko‘rib chiqiladigan arizani tanlang." if rows else "Kutilayotgan arizalar yo‘q.",
-                                     reply_markup=keys([*labels, *([INVITE] if self.desk_username else []), "Xodimlar menyusi"]))
+                                     reply_markup=keys([*labels, *([DESK_LINK] if self.desk_username else []), "Xodimlar menyusi"]))
             elif command == "/oqish_ariza" or text.startswith("Ariza #"):
                 request_id = arg if command == "/oqish_ariza" else text.removeprefix("Ariza #").split()[0]
                 await self.open_review(message, int(request_id))
