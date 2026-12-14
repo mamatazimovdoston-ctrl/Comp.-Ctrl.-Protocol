@@ -20,7 +20,7 @@ from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
 from study_requests import StudyRequests
-from reserve_protocol import ENTRY as RESERVE_ENTRY, ReserveProtocol
+from reserve_protocol import ENTRY as RESERVE_ENTRY, HISTORY as RESERVE_HISTORY, ReserveProtocol
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
 NEW='📝 Yangi bayonnoma yaratish'; SAMPLE='📄 Bayonnoma namunasini ko‘rish'; HELP='ℹ️ Yordam'
@@ -124,7 +124,7 @@ def main_menu():
     else:
         return MENU
     if reserve_protocol.ready:
-        rows.append([RESERVE_ENTRY])
+        rows.append([RESERVE_ENTRY, RESERVE_HISTORY] if reserve_protocol.history_path else [RESERVE_ENTRY])
     return keyboard(*rows, [SAMPLE, HELP])
 
 async def ask(m,s):
@@ -452,6 +452,7 @@ async def main():
     if staff_db_path and ALLOWED_USER_IDS:
         try:
             staff_menu = StaffMenu(StaffStore(Path(staff_db_path)))
+            reserve_protocol.enable_history(staff_menu.store.path)
             if STUDY_ADMIN_ID in ALLOWED_USER_IDS:
                 study_requests = StudyRequests(staff_menu.store, STUDY_ADMIN_ID)
                 staff_menu.study_admin = STUDY_ADMIN_ID

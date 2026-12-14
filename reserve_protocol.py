@@ -1,6 +1,9 @@
 """Collect reserve commission minutes and fill their approved Word templates."""
 
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -18,7 +21,11 @@ from transliteration import convert, convert_person_name
 ENTRY = "Zaxira bo‘yicha bayonnoma"
 CANCEL = "Zaxira bayonnomasini bekor qilish"
 GENERATE = "Bayonnomani shakllantirish"
-RESTART = "Qaytadan to‘ldirish"
+HISTORY = "Bayonnomalarim"
+EDIT = "Bayonnomani tahrirlash"
+OPEN_PREFIX = "Bayonnoma #"
+FIELD_PREFIX = "Maydon: "
+PAGE_SIZE = 10
 TYPES = {
     "Захирага киритиш": "reserve-include.docx",
     "Рад қилиш": "reserve-reject.docx",
@@ -78,12 +85,62 @@ class Draft:
     kind: str
     values: dict = field(default_factory=dict)
     touched: float = field(default_factory=monotonic)
+    saved_id: int | None = None
+    editing: str | None = None
 
 
 class ReserveProtocol:
     def __init__(self, directory: Path):
         self.templates = {kind: directory / filename for kind, filename in TYPES.items()}
         self.drafts = {}
+        self.history_path = None
+
+    def enable_history(self, path):
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS reserve_history (id INTEGER PRIMARY KEY, "
+                       "owner INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS reserve_history_owner ON reserve_history(owner, id)")
+        self.history_path = path
+
+    def save(self, uid, draft):
+        if self.history_path is None:
+            return
+        body = json.dumps(draft.values, ensure_ascii=False)
+        with closing(sqlite3.connect(self.history_path)) as db, db:
+            if draft.saved_id is None:
+                draft.saved_id = db.execute("INSERT INTO reserve_history(owner, kind, body) VALUES (?, ?, ?)",
+                                            (uid, draft.kind, body)).lastrowid
+            elif not db.execute("UPDATE reserve_history SET kind=?, body=? WHERE id=? AND owner=?",
+                                (draft.kind, body, draft.saved_id, uid)).rowcount:
+                raise ValueError("Saqlangan bayonnoma topilmadi.")
+
+    def load(self, uid, saved_id):
+        if self.history_path is None:
+            return None
+        with closing(sqlite3.connect(self.history_path)) as db:
+            row = db.execute("SELECT kind, body FROM reserve_history WHERE id=? AND owner=?",
+                             (saved_id, uid)).fetchone()
+        return Draft(row[0], json.loads(row[1]), saved_id=saved_id) if row else None
+
+    async def history(self, message, uid, page):
+        if self.history_path is None:
+            await message.answer("Bayonnomalarni saqlash hozircha mavjud emas.")
+            return
+        self.drafts.pop(uid, None)
+        with closing(sqlite3.connect(self.history_path)) as db:
+            rows = db.execute("SELECT id, body FROM reserve_history WHERE owner=? ORDER BY id DESC LIMIT ? OFFSET ?",
+                              (uid, PAGE_SIZE + 1, page * PAGE_SIZE)).fetchall()
+        labels = []
+        for saved_id, body in rows[:PAGE_SIZE]:
+            values = json.loads(body)
+            name = " ".join(values["name"].split())
+            labels.append(f"{OPEN_PREFIX}{saved_id} · {values['date']} · {name[:45]}")
+        if page:
+            labels.append(f"{HISTORY} · {page}")
+        if len(rows) > PAGE_SIZE:
+            labels.append(f"{HISTORY} · {page + 2}")
+        await message.answer("Bayonnomani tanlang." if rows else "Saqlangan bayonnomalar yo‘q.",
+                             reply_markup=keys([*labels, CANCEL]))
 
     @property
     def ready(self):
@@ -94,6 +151,10 @@ class ReserveProtocol:
         for uid, draft in list(self.drafts.items()):
             if now - draft.touched > SESSION_SECONDS:
                 self.drafts.pop(uid, None)
+
+    @staticmethod
+    def options_for(key):
+        return ANSWERS if key.startswith("answer_") else DECISIONS if key == "decision" else ()
 
     async def show(self, message, draft):
         fields = fields_for(draft.kind)
@@ -106,18 +167,32 @@ class ReserveProtocol:
             if len(summary) > 3800:
                 await message.answer(f"{draft.kind}\n\n{summary[:3800]}")
                 summary = summary[3800:]
-            await message.answer(summary, reply_markup=keys([GENERATE, RESTART, CANCEL]))
+            await message.answer(summary, reply_markup=keys([GENERATE, EDIT, HISTORY, CANCEL]))
             return
         key, label = fields[count]
-        choices = ANSWERS if key.startswith("answer_") else DECISIONS if key == "decision" else ()
+        choices = self.options_for(key)
         await message.answer(f"{count + 1}/{len(fields)} · {label}", reply_markup=keys([*choices, CANCEL]))
 
     async def handle(self, message, uid, text, main_menu):
         self.purge()
+        if text == HISTORY or text.startswith(HISTORY + " · "):
+            page = text.removeprefix(HISTORY + " · ")
+            page = int(page) - 1 if page.isascii() and page.isdecimal() and len(page) < 8 else 0
+            await self.history(message, uid, max(0, page))
+            return True
+        if text.startswith(OPEN_PREFIX):
+            number = text.removeprefix(OPEN_PREFIX).partition(" · ")[0]
+            draft = self.load(uid, int(number)) if number.isascii() and number.isdecimal() and len(number) < 19 else None
+            if draft is None:
+                await message.answer("Saqlangan bayonnoma topilmadi.")
+            else:
+                self.drafts[uid] = draft
+                await self.show(message, draft)
+            return True
         if text == ENTRY:
             self.drafts.pop(uid, None)
             if self.ready:
-                await message.answer("Bayonnoma turini tanlang.", reply_markup=keys([*TYPES, CANCEL]))
+                await message.answer("Bayonnoma turini tanlang.", reply_markup=keys([*TYPES, *([HISTORY] if self.history_path else []), CANCEL]))
             else:
                 await message.answer("Uchta Word namunasi biriktirilgach, ushbu bo‘lim ochiladi.")
             return True
@@ -136,33 +211,43 @@ class ReserveProtocol:
         if draft is None:
             return False
         draft.touched = monotonic()
-        if text == RESTART:
-            draft.values.clear()
+        fields = fields_for(draft.kind)
+        count = len(draft.values)
+        if count == len(fields) and text == EDIT:
+            draft.editing = ""
+            await message.answer("Tuzatiladigan maydonni tanlang.",
+                                 reply_markup=keys([*(FIELD_PREFIX + label for _, label in fields), CANCEL]))
+            return True
+        if draft.editing == "":
+            choices = {FIELD_PREFIX + label: key for key, label in fields}
+            if text in choices:
+                draft.editing = choices[text]
+                options = self.options_for(draft.editing)
+                await message.answer(f"{text} · yangi qiymatni kiriting.", reply_markup=keys([*options, CANCEL]))
+            return True
+        if count == len(fields) and draft.editing is None:
+            if text == GENERATE:
+                kind = draft.kind
+                if kind != "Қайтариш":
+                    kind = "Захирага киритиш" if draft.values["decision"] == "Лойиқ" else "Рад қилиш"
+                binary = await asyncio.to_thread(render, self.templates[kind], kind, draft.values)
+                self.save(uid, draft)
+                await message.answer_document(BufferedInputFile(binary, filename="Zaxira_bayonnomasi.docx"))
+                self.drafts.pop(uid, None)
+                await message.answer(f"{kind} · Bayonnoma tayyor.", reply_markup=main_menu())
+                return True
         else:
-            fields = fields_for(draft.kind)
-            count = len(draft.values)
-            if count == len(fields):
-                if text == GENERATE:
-                    kind = draft.kind
-                    if kind != "Қайтариш":
-                        kind = "Захирага киритиш" if draft.values["decision"] == "Лойиқ" else "Рад қилиш"
-                    binary = await asyncio.to_thread(render, self.templates[kind], kind, draft.values)
-                    await message.answer_document(BufferedInputFile(binary, filename="Zaxira_bayonnomasi.docx"))
-                    self.drafts.pop(uid, None)
-                    await message.answer(f"{kind} · Bayonnoma tayyor.", reply_markup=main_menu())
-                    return True
-            else:
-                key, _ = fields[count]
-                choices = ANSWERS if key.startswith("answer_") else DECISIONS if key == "decision" else ()
-                if choices:
-                    if text not in choices:
-                        await self.show(message, draft)
-                        return True
-                elif not text or len(text) > 350 or (key != "members" and "\n" in text):
-                    await message.answer("Ma’lumotni 1–350 belgida kiriting. Komissiya a’zolarini alohida qatorlarda yozish mumkin.")
-                    return True
-                if key == "date":
-                    parse_date(text)
-                draft.values[key] = text
+            key = draft.editing or fields[count][0]
+            options = self.options_for(key)
+            if options and text not in options:
+                await message.answer("Tugmalardan birini tanlang.", reply_markup=keys([*options, CANCEL]))
+                return True
+            if not text or len(text) > 350 or (key != "members" and "\n" in text):
+                await message.answer("Ma’lumotni 1–350 belgida kiriting. Komissiya a’zolarini alohida qatorlarda yozish mumkin.")
+                return True
+            if key == "date":
+                parse_date(text)
+            draft.values[key] = text
+            draft.editing = None
         await self.show(message, draft)
         return True
