@@ -729,7 +729,7 @@ def test_study_request_requires_explicit_review_and_updates_only_selected_row(tm
     from contextlib import closing
     from unittest.mock import AsyncMock
 
-    from study_requests import ENTRY, SEND, StudyRequests, review_request
+    from study_requests import CONFIRM_RENAME, ENTRY, RENAME, SEND, StudyRequests, review_request
 
     store = data.StaffStore(tmp_path / "staff.sqlite3")
     employee, _ = records()
@@ -754,7 +754,15 @@ def test_study_request_requires_explicit_review_and_updates_only_selected_row(tm
         sender, body, status = db.execute("SELECT sender, body, status FROM study_requests").fetchone()
         assert (sender, status) == (200, "pending")
         assert json.loads(body)["study_recommendation_year"] == 2022
-    review_request(store, 1, 100, target=original, updated_name="Tuzatilgan Anvar Akmal")
+    async def confirm():
+        menu.reviews[100]["matches"] = dict([original])
+        assert RENAME in [b.text for row in menu.candidate_keyboard(menu.reviews[100]).keyboard for b in row]
+        await menu.handle(message, 100, RENAME)
+        assert store.records() == [original]
+        assert "Yangi F.I.O.: Tuzatilgan Anvar Akmal" in message.answer.await_args.args[0]
+        await menu.handle(message, 100, CONFIRM_RENAME)
+
+    asyncio.run(confirm())
     [(identifier, updated)] = store.records()
     assert identifier == original[0] and updated["name"] == "Tuzatilgan Anvar Akmal"
     assert updated["study_entry_year"] == 2023 and updated["study_recommendation_year"] == 2022

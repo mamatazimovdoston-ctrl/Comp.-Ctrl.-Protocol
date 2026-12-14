@@ -18,7 +18,8 @@ DESK_LINK = "Desk bot havolasi"
 OLD_INVITE = "Desk botga taklif havolasi"
 SEND = "Adminga yuborish"
 APPROVE = "O‘qish ma’lumotini tasdiqlash"
-RENAME = "Jadvaldagi F.I.O.ni yangilash"
+RENAME = "Yuborilgan F.I.O. to‘g‘ri"
+SELECT_ROW = "Xodim qatori #"
 CONFIRM_RENAME = "Ha, jadvaldagi F.I.O.ni yangilash"
 RETURN = "Tuzatishga qaytarish"
 FIELDS = (
@@ -171,8 +172,7 @@ class StudyRequests:
             hint = "Mavjud qatorni topish uchun /oqish_top F.I.O. deb yozing."
             if candidates:
                 hint = f"Tekshirish uchun o‘xshash yozuvlar:\n{candidates}\n\n{hint}"
-            await message.answer(hint,
-                                 reply_markup=keys([RETURN, QUEUE, CANCEL]))
+            await message.answer(hint, reply_markup=self.candidate_keyboard(state))
             return
         record = target[1]
         previous = self.summary({key: record[key] for key, *_ in data.STUDY_FIELDS if key in record})
@@ -180,6 +180,14 @@ class StudyRequests:
                              f"{previous or 'Kiritilmagan'}\n\n"
                              "Arizada ism xato bo‘lsa, shu qatorni tanlab o‘qish ma’lumotini tasdiqlang.",
                              reply_markup=keys([APPROVE, RENAME, RETURN, QUEUE, CANCEL]))
+
+    def candidate_keyboard(self, state):
+        matches = state["matches"]
+        buttons = [f"{SELECT_ROW}{key} · {convert(record['name'], 'latin')[:55]}"
+                   for key, record in matches.items()]
+        if len(matches) == 1:
+            buttons.append(RENAME)
+        return keys([*buttons, RETURN, QUEUE, CANCEL])
 
     async def handle(self, message, uid, text, *, desk=False):
         command, _, arg = text.partition(" ")
@@ -286,9 +294,10 @@ class StudyRequests:
             elif state and command == "/oqish_top":
                 if len(name_key(arg)) < 2:
                     raise ValueError("F.I.O. yoki uning bir qismini yozing.")
-                await message.answer(self.show_candidates(state, arg) or "Mos xodim topilmadi.")
-            elif state and command == "/oqish_tanla":
-                key = int(arg)
+                candidates = self.show_candidates(state, arg)
+                await message.answer(candidates or "Mos xodim topilmadi.", reply_markup=self.candidate_keyboard(state))
+            elif state and (command == "/oqish_tanla" or text.startswith(SELECT_ROW)):
+                key = int(arg if command == "/oqish_tanla" else text.removeprefix(SELECT_ROW).partition(" · ")[0])
                 if key not in state.get("matches", {}):
                     raise ValueError("Qidiruv natijasidagi yozuvni tanlang.")
                 state["target"] = (key, state["matches"][key])
@@ -296,9 +305,13 @@ class StudyRequests:
                 await self.review_actions(message, state)
             elif state and text == RENAME:
                 if state.get("target") is None:
-                    raise ValueError("Avval mavjud xodim qatorini tanlang.")
+                    matches = state.get("matches", {})
+                    if len(matches) != 1:
+                        raise ValueError("Avval mavjud xodim qatorini tanlang.")
+                    state["target"] = next(iter(matches.items()))
                 state["phase"] = "rename"
-                await message.answer(f"Eski F.I.O.: {state['target'][1]['name']}\n"
+                await message.answer(f"Tanlangan qator: {record_label(state['target'][1])}\n\n"
+                                     f"Eski F.I.O.: {state['target'][1]['name']}\n"
                                      f"Yangi F.I.O.: {state['values']['name']}",
                                      reply_markup=keys([CONFIRM_RENAME, CANCEL]))
             elif state and text == RETURN:
@@ -316,6 +329,8 @@ class StudyRequests:
                                         updated_name=new_name, note=note)
                 self.reviews.pop(self.admin, None)
                 result = f"Ariza #{state['id']} " + (f"tuzatishga qaytarildi: {note}" if note else "tasdiqlandi.")
+                if new_name is not None:
+                    result += " Jadvaldagi F.I.O. va o‘qish ma’lumotlari yangilandi."
                 await self.notify(message, sender, result, desk=state["values"].get("desk", False))
                 await message.answer(result, reply_markup=keys([QUEUE, "Xodimlar menyusi"]))
             else:
