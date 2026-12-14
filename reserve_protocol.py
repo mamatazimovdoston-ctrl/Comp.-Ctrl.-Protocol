@@ -4,13 +4,14 @@ import asyncio
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+import re
 from time import monotonic
 
 from aiogram.types import BufferedInputFile
 from docxtpl import DocxTemplate
 
 from config import SESSION_SECONDS
-from document_generator import parse_date
+from document_generator import MONTHS, initials, parse_date
 from staff_menu import keys
 from transliteration import convert, convert_person_name
 
@@ -51,6 +52,14 @@ def render(template, kind, values):
     fields = fields_for(kind)
     content = {key: convert(values[key], "cyrillic") for key, _ in fields}
     content["name"] = convert_person_name(values["name"], "cyrillic")
+    date = parse_date(values["date"])
+    content["date"] = f"{date.year} йил {date.day} {convert(MONTHS[date.month - 1], 'cyrillic')}"
+    members = [name.strip() for name in re.split(r"[,;\n]+", content["members"]) if name.strip()]
+    content["members"] = ", ".join(members)
+    content["member_first"] = members[0] if members else ""
+    content["member_second"] = members[1] if len(members) > 1 else content["chair"]
+    content["members_rest"] = "\n".join(members[1:])
+    content["short_name"] = initials(content["name"], "cyrillic") if len(content["name"].split()) > 1 else content["name"]
     if kind == "Қайтариш":
         content.update(attendance="Номзод суҳбатга келмади", decision="Қайтарилади")
     doc = DocxTemplate(template)
@@ -91,6 +100,9 @@ class ReserveProtocol:
         count = len(draft.values)
         if count == len(fields):
             summary = "\n".join(f"{label}: {draft.values[key]}" for key, label in fields)
+            if draft.kind != "Қайтариш":
+                result = "Захирага киритиш" if draft.values["decision"] == "Лойиқ" else "Рад қилиш"
+                summary = f"Shakllanadigan bayonnoma: {result}\n\n{summary}"
             if len(summary) > 3800:
                 await message.answer(f"{draft.kind}\n\n{summary[:3800]}")
                 summary = summary[3800:]
@@ -131,10 +143,13 @@ class ReserveProtocol:
             count = len(draft.values)
             if count == len(fields):
                 if text == GENERATE:
-                    binary = await asyncio.to_thread(render, self.templates[draft.kind], draft.kind, draft.values)
+                    kind = draft.kind
+                    if kind != "Қайтариш":
+                        kind = "Захирага киритиш" if draft.values["decision"] == "Лойиқ" else "Рад қилиш"
+                    binary = await asyncio.to_thread(render, self.templates[kind], kind, draft.values)
                     await message.answer_document(BufferedInputFile(binary, filename="Zaxira_bayonnomasi.docx"))
                     self.drafts.pop(uid, None)
-                    await message.answer("Bayonnoma tayyor.", reply_markup=main_menu())
+                    await message.answer(f"{kind} · Bayonnoma tayyor.", reply_markup=main_menu())
                     return True
             else:
                 key, _ = fields[count]
