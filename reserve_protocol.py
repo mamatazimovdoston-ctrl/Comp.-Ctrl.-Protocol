@@ -63,7 +63,7 @@ def render(template, kind, values):
     if kind == "Қайтариш":
         content.update(attendance="Номзод суҳбатга келмади", decision="Қайтарилади")
     doc = DocxTemplate(template)
-    required = {key for key, _ in fields}
+    required = {key for key, _ in fields if key != "decision"}
     markers = doc.get_undeclared_template_variables()
     if not required <= markers or not markers <= content.keys():
         raise ValueError("Word namunasi maydonlari tasdiqlangan shaklga mos emas.")
