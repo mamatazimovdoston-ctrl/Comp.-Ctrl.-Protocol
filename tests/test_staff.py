@@ -779,7 +779,7 @@ def test_desk_is_open_and_routes_notifications(tmp_path):
     async def flow():
         assert not menu.allowed(200)
         await menu.handle(desk_message, 200, "/start", desk=True)
-        assert desk_message.answer.await_args.args[0] == "O‘qish arizalari"
+        assert desk_message.answer.await_args.args[0].startswith("Bot yangilandi.")
         await menu.handle(desk_message, 200, ENTRY, desk=True)
         for value in ("Sinov Xodim", "Samarqand", "Samarqand V.S", "Jinoyat", "Sinov universiteti", "2023", "2", "Huquq", "Davlat", "Yo‘q", SEND):
             await menu.handle(desk_message, 200, value, desk=True)

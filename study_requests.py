@@ -185,7 +185,8 @@ class StudyRequests:
         command, _, arg = text.partition(" ")
         command = command.split("@", 1)[0]
         is_admin = not desk and uid == self.admin
-        if desk and command == "/start":
+        desk_start = desk and command == "/start"
+        if desk_start:
             text = "/start"
         draft_key = (uid, desk)
         if is_admin and (command.startswith("/oqish_") or text in {QUEUE, DESK_LINK, OLD_INVITE} or text.startswith("Ariza #")
@@ -202,7 +203,9 @@ class StudyRequests:
             return True
         if text in {"/start", "/oqish", CANCEL}:
             self.drafts.pop(draft_key, None)
-            await message.answer("O‘qish arizalari", reply_markup=keys([ENTRY, STATUS]))
+            greeting = ("Bot yangilandi. Endi o‘qish arizasini maxsus taklif havolasisiz yuborishingiz mumkin."
+                        if desk_start else "O‘qish arizalari")
+            await message.answer(greeting, reply_markup=keys([ENTRY, STATUS]))
         elif text == STATUS:
             self.drafts.pop(draft_key, None)
             with closing(self.store.connect()) as db:
