@@ -916,6 +916,19 @@ def localize_workbook(book, script, layout=None):
         tab.title = title
 
 
+def mark_duplicate_names(roster):
+    formatting = roster.conditional_formatting
+    for area in list(formatting):
+        if all(part.min_col == part.max_col == 5 for part in area.sqref.ranges):
+            rules = formatting[area]
+            rules[:] = [rule for rule in rules if rule.type != "duplicateValues"]
+            if not rules:
+                del formatting[str(area.sqref)]
+    formatting.add(f"E8:E{REGISTER_LAST_ROW}", FormulaRule(
+        formula=[f'AND($E8<>"",COUNTIF($E$8:$E${REGISTER_LAST_ROW},$E8)>1)'],
+        font=Font(color="9C0006"), fill=PatternFill(patternType="solid", fgColor="FFC7CE")))
+
+
 def template_book(records, custom, report, filters, positions):
     positions = tuple(positions)
     book = load_workbook(TEMPLATE, keep_links=False)
@@ -923,6 +936,12 @@ def template_book(records, custom, report, filters, positions):
     lookup = book["база"]
     # Excel permits using an existing AutoFilter when this protection flag is disabled.
     roster.protection.autoFilter = False
+    mark_duplicate_names(roster)
+    # The source template has default (locked) formatting in parts of row 213.
+    for column in range(2, 23):
+        cell = roster.cell(213, column)
+        if cell.protection.locked:
+            cell._style = copy(roster.cell(212, column)._style)
     if filters:
         records = [record for record in records if all(record.get(key) == value for key, value in filters.items())]
     if len(records) > REGISTER_LAST_ROW - 7:

@@ -270,6 +270,10 @@ def test_export_retains_template_layout_and_editing_rules(tmp_path):
     assert not register.protection.autoFilter
     assert register.auto_filter.ref == "A7:AK5048"
     assert register.auto_filter.ref.startswith("A7:")
+    rules = register.conditional_formatting[f"E8:E{data.REGISTER_LAST_ROW}"]
+    assert rules[0].formula == [f'AND($E8<>"",COUNTIF($E$8:$E${data.REGISTER_LAST_ROW},$E8)>1)']
+    assert not register["E213"].protection.locked
+
     assert all(tab.protection.sheet for tab in book.worksheets[1:])
     for i, (tab, original) in enumerate(zip(book, template)):
         if i == 2:
