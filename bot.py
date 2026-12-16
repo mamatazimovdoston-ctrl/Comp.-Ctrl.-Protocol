@@ -167,7 +167,10 @@ async def handle(m):
         try:
             staff_session = staff_menu.sessions.get(uid) if staff_menu else None
             script = staff_session.script if staff_session and staff_session.mode != "script" else "cyrillic"
-            if await discipline.admin(m, uid, (m.text or "").strip(), script=script):
+            discipline_text = (m.text or "").strip()
+            if staff_session:
+                discipline_text = staff_menu.canonical_text(uid, discipline_text)
+            if await discipline.admin(m, uid, discipline_text, script=script):
                 return
         except ValueError as exc:
             await m.answer(str(exc))
@@ -477,6 +480,7 @@ async def main():
                 discipline = Discipline(study_requests)
                 study_requests.desk_extra = (DISCIPLINE_ENTRY,)
                 staff_menu.study_admin = STUDY_ADMIN_ID
+                staff_menu.discipline_entry = DISCIPLINE_ENTRY
             print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
         except (OSError, ValueError, sqlite3.Error) as exc:
             logging.error("Xodimlar bazasini ochib bo‘lmadi: %s", type(exc).__name__)
