@@ -165,7 +165,9 @@ async def handle(m):
         await m.answer('Botdan shaxsiy chatda foydalaning.');return
     if discipline:
         try:
-            if await discipline.admin(m, uid, (m.text or "").strip()):
+            staff_session = staff_menu.sessions.get(uid) if staff_menu else None
+            script = staff_session.script if staff_session and staff_session.mode != "script" else "cyrillic"
+            if await discipline.admin(m, uid, (m.text or "").strip(), script=script):
                 return
         except ValueError as exc:
             await m.answer(str(exc))

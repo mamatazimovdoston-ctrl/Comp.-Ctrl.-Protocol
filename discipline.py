@@ -12,6 +12,7 @@ from openpyxl import load_workbook
 from document_generator import parse_date
 from staff_menu import keys
 from study_requests import ENTRY as STUDY_ENTRY, STATUS as STUDY_STATUS
+from transliteration import convert, convert_person_name
 
 ENTRY = "Хизмат текширувлар ва интизомий жавобгарлик"
 EXPORT = "Жамланмани Excel’га юклаш"
@@ -35,6 +36,7 @@ HEADERS = (
 )
 DATES = {4, 6, 11, 17, 21, 24}
 FILES = {8, 18, 22}
+ORDER_NUMBERS = {5, 16, 20}
 CHOICES = {
     3: (YES, NO), 9: ("Тасдиғини топди", "Тасдиғини топмади"),
     14: ("Ҳайфсан", "Жарима", "Ишдан бўшатиш"),
@@ -63,10 +65,17 @@ def required_columns(values):
     return columns
 
 
-def workbook(rows):
+def workbook(rows, script="cyrillic"):
     book = load_workbook(TEMPLATE)
     sheet = book.active
-    sheet["A2"] = "Court HR Desk · Хизмат текширувлари ва интизомий жавобгарлик"
+    sheet["A2"] = "Хизмат текширувлари ва интизомий жавобгарлик бўйича жамланма"
+    sheet.title = convert(sheet.title, script)
+    for header_row in sheet.iter_rows(max_row=4):
+        for cell in header_row:
+            if isinstance(cell.value, str):
+                cell.value = convert(cell.value, script)
+    for validation in sheet.data_validations.dataValidation:
+        validation.formula1 = convert(validation.formula1, script)
     styles = [(copy(cell.font), copy(cell.alignment), copy(cell.border)) for cell in sheet[5]]
     sheet.delete_rows(5)
     for case_id, values in rows:
@@ -79,6 +88,9 @@ def workbook(rows):
                 value = f"{value['name']} · /intizom_fayl {case_id} {index + 1}"
             elif index in DATES and value:
                 value = parse_date(value)
+            elif isinstance(value, str) and index not in ORDER_NUMBERS:
+                converter = convert_person_name if index == 2 else convert
+                value = converter(value, script)
             cell = sheet.cell(row, index + 1, value)
             cell.font, cell.alignment, cell.border = styles[index]
             if isinstance(value, str):
@@ -186,7 +198,7 @@ class Discipline:
             raise ValueError("Маълумотни 1–250 белгидан иборат матнда киритинг.")
         return text
 
-    async def admin(self, message, uid, text):
+    async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
             return False
         if text == ENTRY:
@@ -198,8 +210,8 @@ class Discipline:
                         db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
             if text == FORMER:
                 rows = [(key, row) for key, row in rows if row.get("23") == "Ишдан бўшаган"]
-            data = await asyncio.to_thread(workbook, rows)
-            await message.answer_document(BufferedInputFile(data, filename="Xizmat-va-intizom.xlsx"))
+            data = await asyncio.to_thread(workbook, rows, script)
+            await message.answer_document(BufferedInputFile(data, filename=convert("Xizmat-va-intizom", script) + ".xlsx"))
         elif text == QUEUE:
             with closing(self.store.connect()) as db:
                 rows = db.execute("SELECT id FROM discipline_cases WHERE status='pending' ORDER BY id LIMIT 30").fetchall()
