@@ -19,6 +19,7 @@ EXPORT = "Жамланмани Excel’га юклаш"
 FORMER = "Ишдан бўшаганлар · Excel"
 QUEUE = "Тасдиқ кутаётган ёзувлар"
 OPEN_CASE = "Ёзув №"
+EDIT_CASE = "Таҳрирлаш · №"
 SAVE = "Админга юбориш"
 CANCEL = "Бекор қилиш"
 YES, NO = "Ҳа", "Йўқ"
@@ -52,6 +53,7 @@ def required_columns(values):
         columns.extend(range(4, 12))
     columns.append(DISCIPLINED)
     if values.get(str(DISCIPLINED)) != YES:
+        columns.extend(i for i in (23, 24) if str(i) in values)
         return columns
     columns.extend((12, 13, 14))
     if "14" in values:
@@ -111,6 +113,7 @@ class Discipline:
         self.study = study
         self.store = study.store
         self.drafts = {}
+        self.admin_edit = None
         with closing(self.store.connect()) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS discipline_cases (
                 id INTEGER PRIMARY KEY, sender INTEGER NOT NULL, body TEXT NOT NULL,
@@ -185,7 +188,9 @@ class Discipline:
             raise ValueError("Тугмалардан бирини танланг.")
         if index in DATES:
             day = parse_date(text)
-            if index == 11 and day < parse_date(values["4"]):
+            if (index == 11 and day < parse_date(values["4"])) or (
+                index == 4 and "11" in values and day > parse_date(values["11"])
+            ):
                 raise ValueError("Текширув тугаган сана бошланган санадан олдин бўлмаслиги керак.")
         if index == 15:
             try:
@@ -199,14 +204,68 @@ class Discipline:
             raise ValueError("Маълумотни 1–250 белгидан иборат матнда киритинг.")
         return text
 
+    async def show_case(self, message, case_id, values):
+        display = {
+            key: {**value, "name": f"{value['name']} · /intizom_fayl {case_id} {int(key) + 1}"}
+            if int(key) in FILES else value
+            for key, value in values.items()
+        }
+        await self.send_summary(
+            message, f"Ҳолат №{case_id}\n", display,
+            keys([f"/intizom_tasdiq {case_id}", f"{EDIT_CASE}{case_id}", f"/intizom_qaytar {case_id}", ENTRY]),
+        )
+
+    async def edit_case(self, message, text):
+        case_id, values, index = self.admin_edit
+        back = f"{OPEN_CASE}{case_id}"
+        if index is None:
+            fields = {HEADERS[i]: i for i in required_columns(values)}
+            if text not in fields:
+                await message.answer("Таҳрирланадиган майдонни тугмалардан танланг.")
+                return
+            index = fields[text]
+        else:
+            try:
+                value = self.read_field(index, text, message.document, values)
+            except ValueError as exc:
+                await message.answer(str(exc))
+                return
+            if index in FILES:
+                value["source"] = "main"
+            values[str(index)] = value
+            columns = required_columns(values)
+            values = {str(i): values[str(i)] for i in columns if str(i) in values}
+            index = next((i for i in columns if str(i) not in values), None)
+            if index is None:
+                with closing(self.store.connect()) as db, db:
+                    changed = db.execute("UPDATE discipline_cases SET body=? WHERE id=? AND status='pending'",
+                                         (json.dumps(values, ensure_ascii=False), case_id)).rowcount
+                self.admin_edit = None
+                if not changed:
+                    raise ValueError("Тасдиқ кутаётган бундай ёзув топилмади.")
+                await self.show_case(message, case_id, values)
+                return
+        self.admin_edit = case_id, values, index
+        hint = " (КК.ОО.ЙЙЙЙ)" if index in DATES else " (ҳужжат юборинг)" if index in FILES else ""
+        await message.answer(f"Янги қийматни киритинг.\n{HEADERS[index]}{hint}",
+                             reply_markup=keys([*CHOICES.get(index, ()), back]))
+
     async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
             return False
+        if text.startswith(EDIT_CASE):
+            text = "/intizom_tahrir " + text.removeprefix(EDIT_CASE)
         if text.startswith(OPEN_CASE):
             case_number = text.removeprefix(OPEN_CASE).partition(" · ")[0]
             text = f"/intizom_kor {case_number}"
         if text == "/intizom_kor":
             text = QUEUE
+        if self.admin_edit:
+            if text.startswith("/") or text in {ENTRY, QUEUE, EXPORT, FORMER, "Xodimlar menyusi"}:
+                self.admin_edit = None
+            else:
+                await self.edit_case(message, text)
+                return True
         if text == ENTRY:
             await message.answer("Жамланма ёки ишдан бўшаганлар рўйхатини танланг.",
                                  reply_markup=keys([QUEUE, EXPORT, FORMER, "Xodimlar menyusi"]))
@@ -227,7 +286,7 @@ class Discipline:
                 buttons.append(f"{OPEN_CASE}{case_id}" + (f" · {name[:60]}" if name else ""))
             prompt = "Кўриб чиқиладиган ёзувни танланг." if buttons else "Тасдиқ кутаётган ёзув йўқ."
             await message.answer(prompt, reply_markup=keys([*buttons, ENTRY]))
-        elif text.startswith(("/intizom_kor ", "/intizom_tasdiq ", "/intizom_qaytar ")):
+        elif text.startswith(("/intizom_kor ", "/intizom_tasdiq ", "/intizom_qaytar ", "/intizom_tahrir ")):
             command, _, raw = text.partition(" ")
             if not raw.isascii() or not raw.isdecimal() or len(raw) > 18:
                 raise ValueError("Ҳолат рақамини текширинг.")
@@ -235,7 +294,7 @@ class Discipline:
             with closing(self.store.connect()) as db, db:
                 row = db.execute("SELECT sender, body FROM discipline_cases WHERE id=? AND status='pending'",
                                  (case_id,)).fetchone()
-                if row and command != "/intizom_kor":
+                if row and command in {"/intizom_tasdiq", "/intizom_qaytar"}:
                     status = "approved" if command == "/intizom_tasdiq" else "returned"
                     changed = db.execute("UPDATE discipline_cases SET status=? WHERE id=? AND status='pending'",
                                          (status, case_id)).rowcount
@@ -244,12 +303,15 @@ class Discipline:
             if not row:
                 raise ValueError("Тасдиқ кутаётган бундай ёзув топилмади.")
             if command == "/intizom_kor":
+                await self.show_case(message, case_id, json.loads(row[1]))
+            elif command == "/intizom_tahrir":
                 values = json.loads(row[1])
-                for index in FILES:
-                    if str(index) in values:
-                        values[str(index)]["name"] += f" · /intizom_fayl {case_id} {index + 1}"
-                await self.send_summary(message, f"Ҳолат №{case_id}\n", values,
-                                        keys([f"/intizom_tasdiq {case_id}", f"/intizom_qaytar {case_id}", ENTRY]))
+                penalty = values.get("14")
+                values.setdefault(str(DISCIPLINED), YES if penalty and penalty != NO_PENALTY else NO)
+                self.admin_edit = case_id, values, None
+                fields = [HEADERS[i] for i in required_columns(values)]
+                await message.answer("Таҳрирланадиган майдонни танланг.",
+                                     reply_markup=keys([*fields, f"{OPEN_CASE}{case_id}"]))
             else:
                 notice = "тасдиқланди ва жадвалга қўшилди" if status == "approved" else "қайтарилди"
                 await message.answer(f"Ҳолат №{case_id} {notice}.", reply_markup=keys([QUEUE, EXPORT, FORMER]))
@@ -262,9 +324,12 @@ class Discipline:
             with closing(self.store.connect()) as db:
                 row = db.execute("SELECT body FROM discipline_cases WHERE id=?", (case,)).fetchone()
             file = json.loads(row[0]).get(str(column - 1)) if row and column - 1 in FILES else None
-            if not file or not self.study.desk_bot:
+            if not file:
                 raise ValueError("Файл топилмади.")
-            content = await self.study.desk_bot.download(file["id"])
+            file_bot = message.bot if file.get("source") == "main" else self.study.desk_bot
+            if not file_bot:
+                raise ValueError("Файл топилмади.")
+            content = await file_bot.download(file["id"])
             await message.answer_document(BufferedInputFile(content.getvalue(), filename=file["name"]))
         else:
             return False
