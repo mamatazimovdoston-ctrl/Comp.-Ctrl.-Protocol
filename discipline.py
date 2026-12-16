@@ -20,6 +20,7 @@ FORMER = "Ишдан бўшаганлар · Excel"
 QUEUE = "Тасдиқ кутаётган ёзувлар"
 OPEN_CASE = "Ёзув №"
 EDIT_CASE = "Таҳрирлаш · №"
+EDIT_BACK = "Қайтиш"
 SAVE = "Админга юбориш"
 CANCEL = "Бекор қилиш"
 YES, NO = "Ҳа", "Йўқ"
@@ -120,16 +121,16 @@ class Discipline:
                 status TEXT NOT NULL DEFAULT 'pending'
             )""")
 
+    def field_display(self, index, value):
+        if index in FILES:
+            return value["name"]
+        if index == 15:
+            return f"{value:.2%}"
+        return value
+
     def summary(self, values):
-        lines = []
-        for key, value in values.items():
-            index = int(key)
-            if index in FILES:
-                value = value["name"]
-            elif index == 15:
-                value = f"{value:.2%}"
-            lines.append(f"{HEADERS[index]} — {value}")
-        return "\n".join(lines)
+        return "\n".join(f"{HEADERS[int(key)]} — {self.field_display(int(key), value)}"
+                         for key, value in values.items())
 
     async def desk(self, message, uid):
         text = (message.text or "").strip()
@@ -217,7 +218,6 @@ class Discipline:
 
     async def edit_case(self, message, text):
         case_id, values, index = self.admin_edit
-        back = f"{OPEN_CASE}{case_id}"
         if index is None:
             fields = {HEADERS[i]: i for i in required_columns(values)}
             if text not in fields:
@@ -247,8 +247,10 @@ class Discipline:
                 return
         self.admin_edit = case_id, values, index
         hint = " (КК.ОО.ЙЙЙЙ)" if index in DATES else " (ҳужжат юборинг)" if index in FILES else ""
-        await message.answer(f"Янги қийматни киритинг.\n{HEADERS[index]}{hint}",
-                             reply_markup=keys([*CHOICES.get(index, ()), back]))
+        current = values.get(str(index))
+        display = self.field_display(index, current) if current is not None else "Киритилмаган"
+        await message.answer(f"{HEADERS[index]}\nҲозирги қиймат: {display}\n\nЯнги қийматни киритинг{hint}.",
+                             reply_markup=keys([*CHOICES.get(index, ()), EDIT_BACK]))
 
     async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
@@ -261,6 +263,8 @@ class Discipline:
         if text == "/intizom_kor":
             text = QUEUE
         if self.admin_edit:
+            if text == EDIT_BACK:
+                text = f"/intizom_kor {self.admin_edit[0]}"
             if text.startswith("/") or text in {ENTRY, QUEUE, EXPORT, FORMER, "Xodimlar menyusi"}:
                 self.admin_edit = None
             else:
@@ -311,7 +315,7 @@ class Discipline:
                 self.admin_edit = case_id, values, None
                 fields = [HEADERS[i] for i in required_columns(values)]
                 await message.answer("Таҳрирланадиган майдонни танланг.",
-                                     reply_markup=keys([*fields, f"{OPEN_CASE}{case_id}"]))
+                                     reply_markup=keys([*fields, EDIT_BACK]))
             else:
                 notice = "тасдиқланди ва жадвалга қўшилди" if status == "approved" else "қайтарилди"
                 await message.answer(f"Ҳолат №{case_id} {notice}.", reply_markup=keys([QUEUE, EXPORT, FORMER]))
