@@ -18,6 +18,7 @@ ENTRY = "Хизмат текширувлар ва интизомий жавоб�
 EXPORT = "Жамланмани Excel’га юклаш"
 FORMER = "Ишдан бўшаганлар · Excel"
 QUEUE = "Тасдиқ кутаётган ёзувлар"
+OPEN_CASE = "Ёзув №"
 SAVE = "Админга юбориш"
 CANCEL = "Бекор қилиш"
 YES, NO = "Ҳа", "Йўқ"
@@ -201,6 +202,11 @@ class Discipline:
     async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
             return False
+        if text.startswith(OPEN_CASE):
+            case_number = text.removeprefix(OPEN_CASE).partition(" · ")[0]
+            text = f"/intizom_kor {case_number}"
+        if text == "/intizom_kor":
+            text = QUEUE
         if text == ENTRY:
             await message.answer("Жамланма ёки ишдан бўшаганлар рўйхатини танланг.",
                                  reply_markup=keys([QUEUE, EXPORT, FORMER, "Xodimlar menyusi"]))
@@ -214,8 +220,13 @@ class Discipline:
             await message.answer_document(BufferedInputFile(data, filename=convert("Xizmat-va-intizom", script) + ".xlsx"))
         elif text == QUEUE:
             with closing(self.store.connect()) as db:
-                rows = db.execute("SELECT id FROM discipline_cases WHERE status='pending' ORDER BY id LIMIT 30").fetchall()
-            await message.answer("\n".join(f"/intizom_kor {row[0]}" for row in rows) or "Тасдиқ кутаётган ёзув йўқ.")
+                rows = db.execute("SELECT id, body FROM discipline_cases WHERE status='pending' ORDER BY id LIMIT 30").fetchall()
+            buttons = []
+            for case_id, body in rows:
+                name = " ".join(json.loads(body).get("2", "").split())
+                buttons.append(f"{OPEN_CASE}{case_id}" + (f" · {name[:60]}" if name else ""))
+            prompt = "Кўриб чиқиладиган ёзувни танланг." if buttons else "Тасдиқ кутаётган ёзув йўқ."
+            await message.answer(prompt, reply_markup=keys([*buttons, ENTRY]))
         elif text.startswith(("/intizom_kor ", "/intizom_tasdiq ", "/intizom_qaytar ")):
             command, _, raw = text.partition(" ")
             if not raw.isascii() or not raw.isdecimal() or len(raw) > 18:
