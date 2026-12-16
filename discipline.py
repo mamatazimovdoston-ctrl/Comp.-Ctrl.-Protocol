@@ -1,6 +1,7 @@
 """Desk intake with main-bot approval and export of disciplinary cases."""
 import asyncio
 import json
+import re
 from contextlib import closing
 from copy import copy
 from io import BytesIO
@@ -81,6 +82,29 @@ def required_columns(values):
     return columns
 
 
+def order_filename(values, column, file):
+    employee = convert_person_name(values.get("2") or "Xodim", "latin")
+    employee = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", employee).split()) or "Xodim"
+    penalty = values.get("14")
+    if column == 8:
+        label = "Xizmat tekshiruvi"
+    elif column == 18:
+        label = {
+            "Ҳайфсан": "Hayfsan berish",
+            "Жарима": "Jarima qo‘llash",
+            "Ишдан бўшатиш": "Ishdan bo‘shatish",
+        }.get(penalty, "Intizomiy jazo berish")
+    else:
+        label = {
+            "Ҳайфсан": "Hayfsan olish",
+            "Жарима": "Jarimani olib tashlash",
+        }.get(penalty, "Intizomiy jazoni olib tashlash")
+    extension = Path(file["name"]).suffix.lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,8}", extension):
+        extension = ""
+    return f"{employee} {label}{extension}"
+
+
 def workbook(rows, script="cyrillic"):
     book = load_workbook(TEMPLATE)
     sheet = book.active
@@ -122,7 +146,7 @@ def workbook(rows, script="cyrillic"):
             if index == 14 and values.get(str(DISCIPLINED)) == NO:
                 value = NO_PENALTY
             if index in FILES and value:
-                value = f"{value['name']} · /intizom_fayl {case_id} {index + 1}"
+                value = f"{order_filename(values, index, value)} · /intizom_fayl {case_id} {index + 1}"
             elif index in DATES and value:
                 value = parse_date(value)
             elif isinstance(value, str) and index not in ORDER_NUMBERS:
@@ -307,7 +331,8 @@ class Discipline:
             return " ".join(convert_person_name(name, "latin").casefold().split())
 
         needle = name_key(query)
-        files = [values[str(column)] for _, values in self.approved_rows()
+        files = [dict(values[str(column)], name=order_filename(values, column, values[str(column)]))
+                 for _, values in self.approved_rows()
                  if values.get(str(column)) and needle in name_key(values.get("2", ""))]
         if not files:
             await message.answer("Мос буйруқ файллари топилмади.")
@@ -323,6 +348,7 @@ class Discipline:
             part = 1
             path = Path(directory) / "Buyruqlar.zip"
             size = 0
+            used_names = set()
             for number, file in enumerate(files, start=1):
                 content = await self.download_order(message, file)
                 data = content.getbuffer()
@@ -334,8 +360,11 @@ class Discipline:
                     part += 1
                     size = 0
                 name = file["name"].replace("\\", "/").rsplit("/", 1)[-1] or "Buyruq"
+                while name.casefold() in used_names:
+                    name = f"{number:04d}-{name}"
+                used_names.add(name.casefold())
                 with ZipFile(path, "a") as archive:
-                    archive.writestr(f"{number:04d}-{name}", data)
+                    archive.writestr(name, data)
                 size += entry_size
             filename = path.name if part == 1 else f"Buyruqlar-{part}.zip"
             await message.answer_document(FSInputFile(path, filename=filename))
@@ -438,10 +467,11 @@ class Discipline:
             case, column = map(int, parts[1:])
             with closing(self.store.connect()) as db:
                 row = db.execute("SELECT body FROM discipline_cases WHERE id=?", (case,)).fetchone()
-            file = json.loads(row[0]).get(str(column - 1)) if row and column - 1 in FILES else None
+            values = json.loads(row[0]) if row else {}
+            file = values.get(str(column - 1)) if column - 1 in FILES else None
             if not file:
                 raise ValueError("Файл топилмади.")
-            await self.send_order(message, file)
+            await self.send_order(message, dict(file, name=order_filename(values, column - 1, file)))
         else:
             return False
         return True
