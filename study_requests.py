@@ -196,6 +196,7 @@ class StudyRequests:
         desk_start = desk and command == "/start"
         if desk_start:
             text = "/start"
+        menu = [ENTRY, STATUS, *(getattr(self, "desk_extra", ()) if desk else ())]
         draft_key = (uid, desk)
         if is_admin and (command.startswith("/oqish_") or text in {QUEUE, DESK_LINK, OLD_INVITE} or text.startswith("Ariza #")
                          or uid in self.reviews):
@@ -213,7 +214,7 @@ class StudyRequests:
             self.drafts.pop(draft_key, None)
             greeting = ("Bot yangilandi. Endi o‘qish arizasini maxsus taklif havolasisiz yuborishingiz mumkin."
                         if desk_start else "O‘qish arizalari")
-            await message.answer(greeting, reply_markup=keys([ENTRY, STATUS]))
+            await message.answer(greeting, reply_markup=keys(menu))
         elif text == STATUS:
             self.drafts.pop(draft_key, None)
             with closing(self.store.connect()) as db:
@@ -222,7 +223,7 @@ class StudyRequests:
             labels = {"pending": "Tasdiq kutilmoqda", "approved": "Tasdiqlandi", "returned": "Tuzatishga qaytarildi"}
             await message.answer("\n".join(f"#{key} · {labels[status]}" + (f" · {note}" if note else "")
                                             for key, status, note in rows) or "Arizalar yo‘q.",
-                                 reply_markup=keys([ENTRY, STATUS]))
+                                 reply_markup=keys(menu))
         elif text == ENTRY:
             self.drafts[draft_key] = (0, {"study_status": data.STUDY_STATUSES[0], "desk": desk})
             await self.prompt(message, self.drafts[draft_key])
@@ -238,7 +239,7 @@ class StudyRequests:
                     label = f"Ariza #{request_id}" + (" · ⚠️ Tekshirish kerak" if needs_review else "")
                     await self.notify_admin(message, f"Yangi o‘qish arizasi #{request_id}.", label)
                     await message.answer(f"Ariza #{request_id} yuborildi. Tasdiq kutilmoqda.",
-                                         reply_markup=keys([ENTRY, STATUS]))
+                                         reply_markup=keys(menu))
                 else:
                     await self.prompt(message, self.drafts[draft_key])
                 return True

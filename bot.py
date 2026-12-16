@@ -20,6 +20,7 @@ from transliteration import convert, SCRIPTS
 from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
 from study_requests import StudyRequests
+from discipline import Discipline, ENTRY as DISCIPLINE_ENTRY
 from reserve_protocol import ENTRY as RESERVE_ENTRY, HISTORY as RESERVE_HISTORY, ReserveProtocol
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
@@ -113,10 +114,11 @@ dp=Dispatcher()
 pdf_tools: PdfTools | None = None
 staff_menu: StaffMenu | None = None
 study_requests: StudyRequests | None = None
+discipline: Discipline | None = None
 reserve_protocol = ReserveProtocol(TEMPLATE.parent)
 
 
-def main_menu():
+def main_menu(uid=None):
     if staff_menu is not None:
         rows = [[NEW], [ENTRY, STAFF_ENTRY]]
     elif reserve_protocol.ready:
@@ -125,6 +127,8 @@ def main_menu():
         return MENU
     if reserve_protocol.ready:
         rows.append([RESERVE_ENTRY, RESERVE_HISTORY] if reserve_protocol.history_path else [RESERVE_ENTRY])
+    if discipline and uid == discipline.study.admin:
+        rows.append([DISCIPLINE_ENTRY])
     return keyboard(*rows, [SAMPLE, HELP])
 
 async def ask(m,s):
@@ -145,7 +149,7 @@ async def generate_and_send(m,s):
         sessions.pop(m.from_user.id,None)
         s.image=None;s.values.clear()
         await m.answer(f'✅ Bayonnoma tayyor!\nJoriy yozuv: {SCRIPTS[record.script]}\n\nShu bayonnomani boshqa yozuvda olish uchun tanlang. Ma’lumot va rasm 30 daqiqa saqlanadi (oxirgi 5 ta bayonnoma).',reply_markup=document_buttons(token))
-        await m.answer('Yangi bayonnoma yaratishingiz yoki yuqoridagi tugmalardan foydalanishingiz mumkin.',reply_markup=main_menu())
+        await m.answer('Yangi bayonnoma yaratishingiz yoki yuqoridagi tugmalardan foydalanishingiz mumkin.',reply_markup=main_menu(m.from_user.id))
     except ValueError as exc:
         await m.answer(str(exc),reply_markup=CONFIRM)
     except Exception as exc:
@@ -159,6 +163,17 @@ async def handle(m):
     uid=m.from_user.id
     if m.chat.type!=ChatType.PRIVATE:
         await m.answer('Botdan shaxsiy chatda foydalaning.');return
+    if discipline:
+        try:
+            if await discipline.admin(m, uid, (m.text or "").strip()):
+                return
+        except ValueError as exc:
+            await m.answer(str(exc))
+            return
+        except Exception as exc:
+            logging.error("Discipline request failure: %s", type(exc).__name__)
+            await m.answer("Амал бажарилмади. Қайта уриниб кўринг.")
+            return
     if study_requests is not None:
         study_text = staff_menu.canonical_text(uid, m.text or "") if staff_menu else (m.text or "")
         try:
@@ -183,7 +198,7 @@ async def handle(m):
         if pdf_tools and uid in pdf_tools.sessions:
             pdf_tools.sessions[uid].active = False
     try:
-        if await reserve_protocol.handle(m, uid, text, main_menu):
+        if await reserve_protocol.handle(m, uid, text, lambda: main_menu(uid)):
             return
     except ValueError as exc:
         await m.answer(str(exc))
@@ -207,7 +222,7 @@ async def handle(m):
             if staff_text in {STAFF_BACK, "/start", ENTRY, NEW, SAMPLE, HELP, "/help", "/cancel", CANCEL}:
                 staff_menu.sessions.pop(uid, None)
                 if staff_text == STAFF_BACK:
-                    await m.answer("Kerakli amalni tanlang.", reply_markup=main_menu())
+                    await m.answer("Kerakli amalni tanlang.", reply_markup=main_menu(m.from_user.id))
                     return
             elif uid in ALLOWED_USER_IDS:
                 try:
@@ -225,7 +240,7 @@ async def handle(m):
         if text in {'/start', BACK, NEW, SAMPLE, HELP, '/help', CANCEL, '/cancel'}:
             pdf_session.active = False
             if text == BACK:
-                await m.answer('Kerakli amalni tanlang.', reply_markup=main_menu())
+                await m.answer('Kerakli amalni tanlang.', reply_markup=main_menu(m.from_user.id))
                 return
         else:
             pdf_session.expire()
@@ -237,16 +252,16 @@ async def handle(m):
             return
     if text in {'/start',CANCEL,'/cancel'}:
         sessions.pop(uid,None)
-        await m.answer('Assalomu alaykum!\n\nSud xodimlari bilan o‘tkazilgan suhbat bayonnomalarini avtomatik tayyorlash tizimiga xush kelibsiz.\n\nBayonnoma tayyorlash uchun quyidagi tugmani bosing.',reply_markup=main_menu());return
+        await m.answer('Assalomu alaykum!\n\nSud xodimlari bilan o‘tkazilgan suhbat bayonnomalarini avtomatik tayyorlash tizimiga xush kelibsiz.\n\nBayonnoma tayyorlash uchun quyidagi tugmani bosing.',reply_markup=main_menu(m.from_user.id));return
     if text==HELP or text=='/help':
-        await m.answer('Yangi bayonnoma tugmasini bosing va 7 bosqichni bajaring. Sana: KK.OO.YYYY. Rasm: JPG/PNG, 10 MB gacha. Tasdiqlashdan oldin har bir maydonni tahrirlash mumkin. /cancel — bekor qilish. Ma’lumotlar 30 daqiqa faollik bo‘lmasa o‘chadi. Bot qayta ishga tushsa, so‘rovni boshidan kiriting. Maxfiylik uchun shaxsiy chatdan foydalaning.',reply_markup=main_menu());return
+        await m.answer('Yangi bayonnoma tugmasini bosing va 7 bosqichni bajaring. Sana: KK.OO.YYYY. Rasm: JPG/PNG, 10 MB gacha. Tasdiqlashdan oldin har bir maydonni tahrirlash mumkin. /cancel — bekor qilish. Ma’lumotlar 30 daqiqa faollik bo‘lmasa o‘chadi. Bot qayta ishga tushsa, so‘rovni boshidan kiriting. Maxfiylik uchun shaxsiy chatdan foydalaning.',reply_markup=main_menu(m.from_user.id));return
     if text==SAMPLE:
         await m.answer_document(FSInputFile(TEMPLATE),caption='Asl, o‘zgartirilmagan bayonnoma namunasi.');return
     if text==NEW:
         s=Session(mode='script');sessions[uid]=s
         await m.answer('Bayonnoma qaysi yozuvda tayyorlansin?',reply_markup=SCRIPT_MENU);return
     if not s:
-        await m.answer('Bayonnoma yaratishni boshlang.',reply_markup=main_menu());return
+        await m.answer('Bayonnoma yaratishni boshlang.',reply_markup=main_menu(m.from_user.id));return
     s.touched=time.monotonic()
     if s.mode=='script':
         if text not in SCRIPT_BUTTONS:
@@ -340,6 +355,8 @@ async def route(m: Message):
                 await m.answer("Botdan shaxsiy chatda foydalaning.")
                 return
             try:
+                if discipline and await discipline.desk(m, uid):
+                    return
                 await study_requests.handle(m, uid, m.text or "", desk=True)
             except Exception as exc:
                 logging.error("Desk request failure: %s", type(exc).__name__)
@@ -444,7 +461,7 @@ async def expire_sessions():
 async def main():
     if not BOT_TOKEN: raise SystemExit('BOT_TOKEN topilmadi. .env yoki Railway Variables orqali kiriting.')
     if not TEMPLATE.is_file(): raise SystemExit('Word shabloni topilmadi.')
-    global pdf_tools, staff_menu, study_requests
+    global pdf_tools, staff_menu, study_requests, discipline
     staff_db_path = os.getenv("STAFF_DB_PATH")
     mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
     if not staff_db_path and mount and Path(mount).is_mount():
@@ -455,6 +472,8 @@ async def main():
             reserve_protocol.enable_history(staff_menu.store.path)
             if STUDY_ADMIN_ID in ALLOWED_USER_IDS:
                 study_requests = StudyRequests(staff_menu.store, STUDY_ADMIN_ID)
+                discipline = Discipline(study_requests)
+                study_requests.desk_extra = (DISCIPLINE_ENTRY,)
                 staff_menu.study_admin = STUDY_ADMIN_ID
             print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -499,6 +518,7 @@ async def main():
             pdf_tools = None
             staff_menu = None
             study_requests = None
+            discipline = None
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING)

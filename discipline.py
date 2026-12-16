@@ -1,0 +1,240 @@
+"""Desk intake with main-bot approval and export of disciplinary cases."""
+import asyncio
+import json
+from contextlib import closing
+from copy import copy
+from io import BytesIO
+from pathlib import Path
+
+from aiogram.types import BufferedInputFile
+from openpyxl import load_workbook
+
+from document_generator import parse_date
+from staff_menu import keys
+from study_requests import ENTRY as STUDY_ENTRY, STATUS as STUDY_STATUS
+
+ENTRY = "Хизмат текширувлар ва интизомий жавобгарлик"
+EXPORT = "Жамланмани Excel’га юклаш"
+FORMER = "Ишдан бўшаганлар · Excel"
+QUEUE = "Тасдиқ кутаётган ёзувлар"
+SAVE = "Админга юбориш"
+CANCEL = "Бекор қилиш"
+YES, NO = "Ҳа", "Йўқ"
+HEADERS = (
+    "Суд номи", "Лавозими", "Ф.И.О.", "Хизмат текшируви", "Текширув бошланган сана",
+    "Текширув буйруғи рақами", "Текширув буйруғи санаси", "Хизмат текширувига асос",
+    "Текширув буйруғи файли", "Хизмат текшируви натижаси", "Текширув натижаси · қисқача ҳолат",
+    "Текширув тугаган сана", "Интизомий жавобгарликка асос",
+    "Интизомий жавобгарлик натижаси · қисқача ҳолат", "Интизомий жазо тури", "Жарима фоизи",
+    "Жазо буйруғи рақами", "Жазо буйруғи санаси", "Жазо буйруғи файли",
+    "Жазо олиб ташланганми", "Олиб ташлаш буйруғи рақами", "Олиб ташлаш буйруғи санаси",
+    "Олиб ташлаш буйруғи файли", "Ходим ҳолати", "Ишдан бўшаган сана",
+)
+DATES = {4, 6, 11, 17, 21, 24}
+FILES = {8, 18, 22}
+CHOICES = {
+    3: (YES, NO), 9: ("Тасдиғини топди", "Тасдиғини топмади"),
+    14: ("Ҳайфсан", "Жарима", "Ишдан бўшатиш", "Жазо қўлланмаган"),
+    19: (YES, NO), 23: ("Ишлаётган", "Ишдан бўшаган"),
+}
+TEMPLATE = Path(__file__).resolve().parent / "templates" / "discipline-register.xlsx"
+
+
+def required_columns(values):
+    columns = list(range(4))
+    if values.get("3") == YES:
+        columns.extend(range(4, 12))
+    columns.extend((12, 13, 14))
+    if values.get("14") not in (None, "Жазо қўлланмаган"):
+        if values["14"] == "Жарима":
+            columns.append(15)
+        columns.extend(range(16, 20))
+        if values.get("19") == YES:
+            columns.extend((20, 21, 22))
+    columns.append(23)
+    if values.get("23") == "Ишдан бўшаган":
+        columns.append(24)
+    return columns
+
+
+def workbook(rows):
+    book = load_workbook(TEMPLATE)
+    sheet = book.active
+    sheet["A2"] = "Court HR Desk · Хизмат текширувлари ва интизомий жавобгарлик"
+    styles = [(copy(cell.font), copy(cell.alignment), copy(cell.border)) for cell in sheet[5]]
+    sheet.delete_rows(5)
+    for case_id, values in rows:
+        row = sheet.max_row + 1
+        for index in range(25):
+            value = values.get(str(index))
+            if index in FILES and value:
+                value = f"{value['name']} · /intizom_fayl {case_id} {index + 1}"
+            elif index in DATES and value:
+                value = parse_date(value)
+            cell = sheet.cell(row, index + 1, value)
+            cell.font, cell.alignment, cell.border = styles[index]
+            if isinstance(value, str):
+                cell.data_type = "s"
+            if index in DATES:
+                cell.number_format = "dd.mm.yyyy"
+            if index == 15:
+                cell.number_format = "0.##%"
+    sheet.auto_filter.ref = f"A4:Y{max(5, sheet.max_row)}"
+    buffer = BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+class Discipline:
+    def __init__(self, study):
+        self.study = study
+        self.store = study.store
+        self.drafts = {}
+        with closing(self.store.connect()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS discipline_cases (
+                id INTEGER PRIMARY KEY, sender INTEGER NOT NULL, body TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+            )""")
+
+    def summary(self, values):
+        lines = []
+        for key, value in values.items():
+            index = int(key)
+            if index in FILES:
+                value = value["name"]
+            elif index == 15:
+                value = f"{value:.2%}"
+            lines.append(f"{HEADERS[index]} — {value}")
+        return "\n".join(lines)
+
+    async def desk(self, message, uid):
+        text = (message.text or "").strip()
+        menu = [STUDY_ENTRY, STUDY_STATUS, ENTRY]
+        if text in {STUDY_ENTRY, STUDY_STATUS} or text.split(" ", 1)[0].split("@", 1)[0] in {"/start", "/oqish"}:
+            self.drafts.pop(uid, None)
+            return False
+        if text != ENTRY and uid not in self.drafts:
+            return False
+        if text == CANCEL:
+            self.drafts.pop(uid, None)
+            await message.answer("Киритиш бекор қилинди.", reply_markup=keys(menu))
+            return True
+        if text == ENTRY:
+            self.study.drafts.pop((uid, True), None)
+            self.drafts[uid] = {}
+        values = self.drafts.setdefault(uid, {})
+        index = next((i for i in required_columns(values) if str(i) not in values), None)
+        if index is None and text == SAVE:
+            with closing(self.store.connect()) as db, db:
+                case_id = db.execute("INSERT INTO discipline_cases(sender,body) VALUES (?,?)",
+                                     (uid, json.dumps(values, ensure_ascii=False))).lastrowid
+            self.drafts.pop(uid, None)
+            await message.answer(f"Ҳолат №{case_id} тасдиқлаш учун юборилди.", reply_markup=keys(menu))
+            await self.study.notify_admin(message, f"Янги ҳолат №{case_id}\n/intizom_kor {case_id}", ENTRY)
+            return True
+        if index is not None and text != ENTRY:
+            try:
+                values[str(index)] = self.read_field(index, text, message.document, values)
+            except ValueError as exc:
+                await message.answer(str(exc))
+                return True
+            index = next((i for i in required_columns(values) if str(i) not in values), None)
+        if index is None:
+            await self.send_summary(message, "", values, keys([SAVE, CANCEL]))
+        else:
+            hint = " (КК.ОО.ЙЙЙЙ)" if index in DATES else " (ҳужжат юборинг)" if index in FILES else ""
+            await message.answer(HEADERS[index] + hint, reply_markup=keys([*CHOICES.get(index, ()), CANCEL]))
+        return True
+
+    async def send_summary(self, message, heading, values, markup=None):
+        content = self.summary(values)
+        while len(content) > 3500:
+            split = content.rfind("\n", 0, 3500)
+            await message.answer(heading + content[:split])
+            heading = ""
+            content = content[split + 1:]
+        await message.answer(heading + content, reply_markup=markup)
+
+    def read_field(self, index, text, document, values):
+        if index in FILES:
+            if not document or (document.file_size or 0) > 19 * 1024 * 1024:
+                raise ValueError("Буйруқ файлини ҳужжат сифатида юборинг. Ҳажми 19 МБ гача.")
+            return {"name": (document.file_name or "Буйруқ")[:180], "id": document.file_id}
+        if index in CHOICES and text not in CHOICES[index]:
+            raise ValueError("Тугмалардан бирини танланг.")
+        if index in DATES:
+            day = parse_date(text)
+            if index == 11 and day < parse_date(values["4"]):
+                raise ValueError("Текширув тугаган сана бошланган санадан олдин бўлмаслиги керак.")
+        if index == 15:
+            try:
+                value = float(text.removesuffix("%").replace(",", "."))
+                if 0 < value <= 100:
+                    return value / 100
+            except ValueError:
+                pass
+            raise ValueError("Жарима фоизини рақамда киритинг, масалан 20.")
+        if not text or len(text) > 250:
+            raise ValueError("Маълумотни 1–250 белгидан иборат матнда киритинг.")
+        return text
+
+    async def admin(self, message, uid, text):
+        if uid != self.study.admin:
+            return False
+        if text == ENTRY:
+            await message.answer("Жамланма ёки ишдан бўшаганлар рўйхатини танланг.",
+                                 reply_markup=keys([QUEUE, EXPORT, FORMER, "Xodimlar menyusi"]))
+        elif text in {EXPORT, FORMER}:
+            with closing(self.store.connect()) as db:
+                rows = [(key, json.loads(body)) for key, body in
+                        db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
+            if text == FORMER:
+                rows = [(key, row) for key, row in rows if row["23"] == "Ишдан бўшаган"]
+            data = await asyncio.to_thread(workbook, rows)
+            await message.answer_document(BufferedInputFile(data, filename="Xizmat-va-intizom.xlsx"))
+        elif text == QUEUE:
+            with closing(self.store.connect()) as db:
+                rows = db.execute("SELECT id FROM discipline_cases WHERE status='pending' ORDER BY id LIMIT 30").fetchall()
+            await message.answer("\n".join(f"/intizom_kor {row[0]}" for row in rows) or "Тасдиқ кутаётган ёзув йўқ.")
+        elif text.startswith(("/intizom_kor ", "/intizom_tasdiq ", "/intizom_qaytar ")):
+            command, _, raw = text.partition(" ")
+            if not raw.isascii() or not raw.isdecimal() or len(raw) > 18:
+                raise ValueError("Ҳолат рақамини текширинг.")
+            case_id = int(raw)
+            with closing(self.store.connect()) as db, db:
+                row = db.execute("SELECT sender, body FROM discipline_cases WHERE id=? AND status='pending'",
+                                 (case_id,)).fetchone()
+                if row and command != "/intizom_kor":
+                    status = "approved" if command == "/intizom_tasdiq" else "returned"
+                    changed = db.execute("UPDATE discipline_cases SET status=? WHERE id=? AND status='pending'",
+                                         (status, case_id)).rowcount
+                    if not changed:
+                        row = None
+            if not row:
+                raise ValueError("Тасдиқ кутаётган бундай ёзув топилмади.")
+            if command == "/intizom_kor":
+                values = json.loads(row[1])
+                for index in FILES:
+                    if str(index) in values:
+                        values[str(index)]["name"] += f" · /intizom_fayl {case_id} {index + 1}"
+                await self.send_summary(message, f"Ҳолат №{case_id}\n", values,
+                                        keys([f"/intizom_tasdiq {case_id}", f"/intizom_qaytar {case_id}", ENTRY]))
+            else:
+                notice = "тасдиқланди ва жадвалга қўшилди" if status == "approved" else "қайтарилди"
+                await message.answer(f"Ҳолат №{case_id} {notice}.", reply_markup=keys([QUEUE, EXPORT, FORMER]))
+                await self.study.notify(message, row[0], f"Ҳолат №{case_id} {notice}.", desk=True)
+        elif text.startswith("/intizom_fayl "):
+            parts = text.split()
+            if len(parts) != 3 or any(not part.isdecimal() or len(part) > 18 for part in parts[1:]):
+                raise ValueError("Файл учун Excel’да кўрсатилган буйруқни тўлиқ киритинг.")
+            case, column = map(int, parts[1:])
+            with closing(self.store.connect()) as db:
+                row = db.execute("SELECT body FROM discipline_cases WHERE id=?", (case,)).fetchone()
+            file = json.loads(row[0]).get(str(column - 1)) if row and column - 1 in FILES else None
+            if not file or not self.study.desk_bot:
+                raise ValueError("Файл топилмади.")
+            content = await self.study.desk_bot.download(file["id"])
+            await message.answer_document(BufferedInputFile(content.getvalue(), filename=file["name"]))
+        else:
+            return False
+        return True
