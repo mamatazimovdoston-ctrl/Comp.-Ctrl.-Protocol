@@ -8,6 +8,7 @@ from pathlib import Path
 
 from aiogram.types import BufferedInputFile
 from openpyxl import load_workbook
+from openpyxl.utils.cell import get_column_letter
 
 from document_generator import parse_date
 from staff_menu import keys
@@ -17,6 +18,14 @@ from transliteration import convert, convert_person_name
 ENTRY = "Хизмат текширувлар ва интизомий жавобгарлик"
 EXPORT = "Жамланмани Excel’га юклаш"
 FORMER = "Ишдан бўшаганлар · Excel"
+ORDER_TYPES = {
+    "Хизмат текшируви буйруқлари": 8,
+    "Интизомий жазо буйруқлари": 18,
+    "Жазони олиб ташлаш буйруқлари": 22,
+}
+ALL_ORDERS = "Барча буйруқларни юклаш"
+FIND_ORDERS = "Ф.И.О. бўйича юклаш"
+STAFF_MENU = "Xodimlar menyusi"
 QUEUE = "Тасдиқ кутаётган ёзувлар"
 OPEN_CASE = "Ёзув №"
 EDIT_CASE = "Таҳрирлаш · №"
@@ -73,17 +82,38 @@ def workbook(rows, script="cyrillic"):
     book = load_workbook(TEMPLATE)
     sheet = book.active
     sheet["A2"] = "Хизмат текширувлари ва интизомий жавобгарлик бўйича жамланма"
+    merged_ranges = [copy(region) for region in sheet.merged_cells.ranges]
+    for region in merged_ranges:
+        sheet.unmerge_cells(str(region))
+    sheet.move_range("A1:Y5", cols=1)
+    for region in merged_ranges:
+        region.shift(col_shift=1)
+        sheet.merge_cells(str(region))
+    for column in range(25, 0, -1):
+        old = get_column_letter(column)
+        new = get_column_letter(column + 1)
+        sheet.column_dimensions[new].width = sheet.column_dimensions[old].width
+    sheet.column_dimensions["A"].width = 7
+    sheet["A4"]._style = copy(sheet["B4"]._style)
+    sheet["A4"] = "№"
+    sheet.freeze_panes = "E5"
     sheet.title = convert(sheet.title, script)
     for header_row in sheet.iter_rows(max_row=4):
         for cell in header_row:
             if isinstance(cell.value, str):
                 cell.value = convert(cell.value, script)
     for validation in sheet.data_validations.dataValidation:
+        ranges = list(validation.sqref.ranges)
+        for region in ranges:
+            region.shift(col_shift=1)
+        validation.sqref = " ".join(map(str, ranges))
         validation.formula1 = convert(validation.formula1, script)
-    styles = [(copy(cell.font), copy(cell.alignment), copy(cell.border)) for cell in sheet[5]]
+    styles = [(copy(cell.font), copy(cell.alignment), copy(cell.border)) for cell in sheet[5][1:26]]
     sheet.delete_rows(5)
-    for case_id, values in rows:
+    for ordinal, (case_id, values) in enumerate(rows, 1):
         row = sheet.max_row + 1
+        number_cell = sheet.cell(row, 1, ordinal)
+        number_cell.font, number_cell.alignment, number_cell.border = styles[0]
         for index in range(25):
             value = values.get(str(index))
             if index == 14 and values.get(str(DISCIPLINED)) == NO:
@@ -95,7 +125,7 @@ def workbook(rows, script="cyrillic"):
             elif isinstance(value, str) and index not in ORDER_NUMBERS:
                 converter = convert_person_name if index == 2 else convert
                 value = converter(value, script)
-            cell = sheet.cell(row, index + 1, value)
+            cell = sheet.cell(row, index + 2, value)
             cell.font, cell.alignment, cell.border = styles[index]
             if isinstance(value, str):
                 cell.data_type = "s"
@@ -103,7 +133,7 @@ def workbook(rows, script="cyrillic"):
                 cell.number_format = "dd.mm.yyyy"
             if index == 15:
                 cell.number_format = "0.##%"
-    sheet.auto_filter.ref = f"A4:Y{max(5, sheet.max_row)}"
+    sheet.auto_filter.ref = f"A4:Z{max(5, sheet.max_row)}"
     buffer = BytesIO()
     book.save(buffer)
     return buffer.getvalue()
@@ -115,6 +145,8 @@ class Discipline:
         self.store = study.store
         self.drafts = {}
         self.admin_edit = None
+        self.order_search = None
+        self.order_column = None
         with closing(self.store.connect()) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS discipline_cases (
                 id INTEGER PRIMARY KEY, sender INTEGER NOT NULL, body TEXT NOT NULL,
@@ -252,9 +284,48 @@ class Discipline:
         await message.answer(f"{HEADERS[index]}\nҲозирги қиймат: {display}\n\nЯнги қийматни киритинг{hint}.",
                              reply_markup=keys([*CHOICES.get(index, ()), EDIT_BACK]))
 
+    def approved_rows(self):
+        with closing(self.store.connect()) as db:
+            return [(key, json.loads(body)) for key, body in
+                    db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
+
+    async def send_order(self, message, file):
+        file_bot = message.bot if file.get("source") == "main" else self.study.desk_bot
+        if not file_bot:
+            raise ValueError("Файл топилмади.")
+        content = await file_bot.download(file["id"])
+        await message.answer_document(BufferedInputFile(content.getvalue(), filename=file["name"]))
+
+    async def send_orders(self, message, column, query=""):
+        def name_key(name):
+            return " ".join(convert_person_name(name, "latin").casefold().split())
+
+        needle = name_key(query)
+        files = [values[str(column)] for _, values in self.approved_rows()
+                 if values.get(str(column)) and needle in name_key(values.get("2", ""))]
+        if not files:
+            await message.answer("Мос буйруқ файллари топилмади.")
+            return
+        for file in files:
+            await self.send_order(message, file)
+
     async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
             return False
+        menu = [QUEUE, EXPORT, FORMER, *ORDER_TYPES, STAFF_MENU]
+        menu_actions = {ENTRY, *menu}
+        if text in menu_actions or text.startswith("/"):
+            self.order_search = None
+        elif self.order_search is not None:
+            column = self.order_search
+            self.order_search = None
+            if text:
+                await self.send_orders(message, column, text)
+                await message.answer("Юклаш усулини танланг.", reply_markup=keys([ALL_ORDERS, FIND_ORDERS, ENTRY]))
+            else:
+                self.order_search = column
+                await message.answer("Ходимнинг Ф.И.О.сини матн шаклида киритинг.")
+            return True
         if text.startswith(EDIT_CASE):
             text = "/intizom_tahrir " + text.removeprefix(EDIT_CASE)
         if text.startswith(OPEN_CASE):
@@ -265,18 +336,27 @@ class Discipline:
         if self.admin_edit:
             if text == EDIT_BACK:
                 text = f"/intizom_kor {self.admin_edit[0]}"
-            if text.startswith("/") or text in {ENTRY, QUEUE, EXPORT, FORMER, "Xodimlar menyusi"}:
+            if text.startswith("/") or text in menu_actions:
                 self.admin_edit = None
             else:
                 await self.edit_case(message, text)
                 return True
         if text == ENTRY:
-            await message.answer("Жамланма ёки ишдан бўшаганлар рўйхатини танланг.",
-                                 reply_markup=keys([QUEUE, EXPORT, FORMER, "Xodimlar menyusi"]))
+            self.order_column = None
+            await message.answer("Жамланма ёки буйруқ турини танланг.", reply_markup=keys(menu))
+        elif text in ORDER_TYPES:
+            self.order_column = ORDER_TYPES[text]
+            await message.answer(text, reply_markup=keys([ALL_ORDERS, FIND_ORDERS, ENTRY]))
+        elif text in {ALL_ORDERS, FIND_ORDERS}:
+            if self.order_column is None:
+                await message.answer("Аввал буйруқ турини танланг.", reply_markup=keys(menu))
+            elif text == FIND_ORDERS:
+                self.order_search = self.order_column
+                await message.answer("Ходимнинг Ф.И.О.сини киритинг.", reply_markup=keys([ENTRY]))
+            else:
+                await self.send_orders(message, self.order_column)
         elif text in {EXPORT, FORMER}:
-            with closing(self.store.connect()) as db:
-                rows = [(key, json.loads(body)) for key, body in
-                        db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
+            rows = self.approved_rows()
             if text == FORMER:
                 rows = [(key, row) for key, row in rows if row.get("23") == "Ишдан бўшаган"]
             data = await asyncio.to_thread(workbook, rows, script)
@@ -318,7 +398,7 @@ class Discipline:
                                      reply_markup=keys([*fields, EDIT_BACK]))
             else:
                 notice = "тасдиқланди ва жадвалга қўшилди" if status == "approved" else "қайтарилди"
-                await message.answer(f"Ҳолат №{case_id} {notice}.", reply_markup=keys([QUEUE, EXPORT, FORMER]))
+                await message.answer(f"Ҳолат №{case_id} {notice}.", reply_markup=keys(menu))
                 await self.study.notify(message, row[0], f"Ҳолат №{case_id} {notice}.", desk=True)
         elif text.startswith("/intizom_fayl "):
             parts = text.split()
@@ -330,11 +410,7 @@ class Discipline:
             file = json.loads(row[0]).get(str(column - 1)) if row and column - 1 in FILES else None
             if not file:
                 raise ValueError("Файл топилмади.")
-            file_bot = message.bot if file.get("source") == "main" else self.study.desk_bot
-            if not file_bot:
-                raise ValueError("Файл топилмади.")
-            content = await file_bot.download(file["id"])
-            await message.answer_document(BufferedInputFile(content.getvalue(), filename=file["name"]))
+            await self.send_order(message, file)
         else:
             return False
         return True
