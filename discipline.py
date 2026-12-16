@@ -5,8 +5,10 @@ from contextlib import closing
 from copy import copy
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, FSInputFile
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 
@@ -23,6 +25,7 @@ ORDER_TYPES = {
     "Интизомий жазо буйруқлари": 18,
     "Жазони олиб ташлаш буйруқлари": 22,
 }
+ZIP_PART_BYTES = 49_000_000
 ALL_ORDERS = "Барча буйруқларни юклаш"
 FIND_ORDERS = "Ф.И.О. бўйича юклаш"
 STAFF_MENU = "Xodimlar menyusi"
@@ -289,11 +292,14 @@ class Discipline:
             return [(key, json.loads(body)) for key, body in
                     db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
 
-    async def send_order(self, message, file):
+    async def download_order(self, message, file):
         file_bot = message.bot if file.get("source") == "main" else self.study.desk_bot
         if not file_bot:
             raise ValueError("Файл топилмади.")
-        content = await file_bot.download(file["id"])
+        return await file_bot.download(file["id"])
+
+    async def send_order(self, message, file):
+        content = await self.download_order(message, file)
         await message.answer_document(BufferedInputFile(content.getvalue(), filename=file["name"]))
 
     async def send_orders(self, message, column, query=""):
@@ -306,8 +312,33 @@ class Discipline:
         if not files:
             await message.answer("Мос буйруқ файллари топилмади.")
             return
-        for file in files:
-            await self.send_order(message, file)
+        if query:
+            for file in files:
+                await self.send_order(message, file)
+            return
+        await self.send_orders_zip(message, files)
+
+    async def send_orders_zip(self, message, files):
+        with TemporaryDirectory(prefix="discipline-orders-") as directory:
+            part = 1
+            path = Path(directory) / "Buyruqlar.zip"
+            size = 0
+            for number, file in enumerate(files, start=1):
+                content = await self.download_order(message, file)
+                data = content.getbuffer()
+                # Keep room for ZIP headers and stay below Telegram's 50 MB limit.
+                entry_size = len(data) + 1024
+                if size and size + entry_size > ZIP_PART_BYTES:
+                    await message.answer_document(FSInputFile(path, filename=f"Buyruqlar-{part}.zip"))
+                    path.unlink()
+                    part += 1
+                    size = 0
+                name = file["name"].replace("\\", "/").rsplit("/", 1)[-1] or "Buyruq"
+                with ZipFile(path, "a") as archive:
+                    archive.writestr(f"{number:04d}-{name}", data)
+                size += entry_size
+            filename = path.name if part == 1 else f"Buyruqlar-{part}.zip"
+            await message.answer_document(FSInputFile(path, filename=filename))
 
     async def admin(self, message, uid, text, *, script="cyrillic"):
         if uid != self.study.admin:
