@@ -20,6 +20,8 @@ QUEUE = "Тасдиқ кутаётган ёзувлар"
 SAVE = "Админга юбориш"
 CANCEL = "Бекор қилиш"
 YES, NO = "Ҳа", "Йўқ"
+DISCIPLINED = 25
+NO_PENALTY = "Жазо қўлланмаган"
 HEADERS = (
     "Суд номи", "Лавозими", "Ф.И.О.", "Хизмат текшируви", "Текширув бошланган сана",
     "Текширув буйруғи рақами", "Текширув буйруғи санаси", "Хизмат текширувига асос",
@@ -29,13 +31,14 @@ HEADERS = (
     "Жазо буйруғи рақами", "Жазо буйруғи санаси", "Жазо буйруғи файли",
     "Жазо олиб ташланганми", "Олиб ташлаш буйруғи рақами", "Олиб ташлаш буйруғи санаси",
     "Олиб ташлаш буйруғи файли", "Ходим ҳолати", "Ишдан бўшаган сана",
+    "Интизомий жавобгарликка тортилганми?",
 )
 DATES = {4, 6, 11, 17, 21, 24}
 FILES = {8, 18, 22}
 CHOICES = {
     3: (YES, NO), 9: ("Тасдиғини топди", "Тасдиғини топмади"),
-    14: ("Ҳайфсан", "Жарима", "Ишдан бўшатиш", "Жазо қўлланмаган"),
-    19: (YES, NO), 23: ("Ишлаётган", "Ишдан бўшаган"),
+    14: ("Ҳайфсан", "Жарима", "Ишдан бўшатиш"),
+    19: (YES, NO), 23: ("Ишлаётган", "Ишдан бўшаган"), DISCIPLINED: (YES, NO),
 }
 TEMPLATE = Path(__file__).resolve().parent / "templates" / "discipline-register.xlsx"
 
@@ -44,8 +47,11 @@ def required_columns(values):
     columns = list(range(4))
     if values.get("3") == YES:
         columns.extend(range(4, 12))
+    columns.append(DISCIPLINED)
+    if values.get(str(DISCIPLINED)) != YES:
+        return columns
     columns.extend((12, 13, 14))
-    if values.get("14") not in (None, "Жазо қўлланмаган"):
+    if "14" in values:
         if values["14"] == "Жарима":
             columns.append(15)
         columns.extend(range(16, 20))
@@ -67,6 +73,8 @@ def workbook(rows):
         row = sheet.max_row + 1
         for index in range(25):
             value = values.get(str(index))
+            if index == 14 and values.get(str(DISCIPLINED)) == NO:
+                value = NO_PENALTY
             if index in FILES and value:
                 value = f"{value['name']} · /intizom_fayl {case_id} {index + 1}"
             elif index in DATES and value:
@@ -189,7 +197,7 @@ class Discipline:
                 rows = [(key, json.loads(body)) for key, body in
                         db.execute("SELECT id,body FROM discipline_cases WHERE status='approved' ORDER BY id")]
             if text == FORMER:
-                rows = [(key, row) for key, row in rows if row["23"] == "Ишдан бўшаган"]
+                rows = [(key, row) for key, row in rows if row.get("23") == "Ишдан бўшаган"]
             data = await asyncio.to_thread(workbook, rows)
             await message.answer_document(BufferedInputFile(data, filename="Xizmat-va-intizom.xlsx"))
         elif text == QUEUE:
