@@ -34,6 +34,8 @@ KEEP_RECORD = "O‘chirishni bekor qilish"
 IMPORT_SAVE = "Tasdiqlash va import qilish"
 SKIP = "O‘tkazib yuborish"
 SEARCH_STAFF = "🔎 Xodimni qidirish"
+SEARCH_COURT = "🔎 Sud bo‘yicha qidirish"
+ROSTER_SEARCH = (SEARCH_STAFF, SEARCH_COURT)
 NEXT = "Keyingi ›"
 PREVIOUS = "‹ Oldingi"
 REPORT_EXPORT = "Hisobotni Excelga chiqarish"
@@ -212,13 +214,24 @@ class StaffMenu:
             heading += f"\nYoshi: {data.age(session.record, data.today())}"
         await self.paged(message, session, heading, rows, (SAVE, DELETE_RECORD) if session.key is not None else (SAVE,))
 
-    async def list_records(self, message, session, query=""):
+    async def list_records(self, message, session, query="", *, by_court=False):
         entries = sorted(self.store.records(), key=lambda entry: data.roster_order(entry[1]))
-        rows = [(record.get("name") or f"Vakant · {display(record['position'])}", key)
-                for key, record in entries if not query or data.norm(query) in data.norm(
-                    record.get("name") or record.get("position"))]
+        needle = data.norm(query)
+        rows = []
+        for key, record in entries:
+            name = record.get("name")
+            court = record.get("court") or ""
+            position = record["position"]
+            if needle and needle not in data.norm(court if by_court else name or position):
+                continue
+            label = f"Vakant · {display(position)}" if data.vacant(record) or not name else name
+            if by_court and court:
+                label = f"{label} · {display(court)}"
+            rows.append((label, key))
         session.mode = "list"
-        await self.paged(message, session, f"Ro‘yxat · {len(rows)} yozuv\nQidirish uchun F.I.O. yozing.", rows, leading=(SEARCH_STAFF,))
+        heading = f"Sud bo‘yicha natija · {len(rows)} yozuv" if by_court else (
+            f"Ro‘yxat · {len(rows)} yozuv\nQidirish uchun F.I.O. yozing.")
+        await self.paged(message, session, heading, rows, leading=ROSTER_SEARCH)
 
     async def reports(self, message, session):
         session.mode = "reports"
@@ -530,15 +543,21 @@ class StaffMenu:
                 session.mode = "import"
                 await message.answer("To‘ldirilgan .xlsx faylni yuboring.", reply_markup=keys([MENU, BACK]))
             return
-        if mode in {"list", "list_search"}:
+        if mode in {"list", "list_search", "court_search"}:
             if text == SEARCH_STAFF:
                 session.mode = "list_search"
                 await message.answer("Xodimning ismi, familiyasi yoki to‘liq F.I.O.sini yozing.",
                                      reply_markup=keys([LIST, MENU, BACK]))
                 return
-            if text == LIST or (mode == "list_search" and text):
+            if text == SEARCH_COURT:
+                session.mode = "court_search"
+                await message.answer("Sud nomini yoki uning bir qismini yozing.",
+                                     reply_markup=keys([LIST, MENU, BACK]))
+                return
+            if text == LIST or (mode in {"list_search", "court_search"} and text):
                 session.page = 0
-                await self.list_records(message, session, "" if text == LIST else text)
+                await self.list_records(message, session, "" if text == LIST else text,
+                                        by_court=mode == "court_search" and text != LIST)
                 return
         if text in (NEXT, PREVIOUS):
             session.page += 1 if text == NEXT else -1
@@ -549,7 +568,7 @@ class StaffMenu:
             elif mode == "reports":
                 await self.reports(message, session)
             elif mode == "list":
-                await self.paged(message, session, "Xodimlar ro‘yxati", session.items, leading=(SEARCH_STAFF,))
+                await self.paged(message, session, "Xodimlar ro‘yxati", session.items, leading=ROSTER_SEARCH)
             elif mode == "import_review_list":
                 await self.review_queue(message, session)
             elif mode == "import_review_fields":
