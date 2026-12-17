@@ -33,6 +33,7 @@ CONFIRM_DELETE = "Ha, yozuvni o‘chirish"
 KEEP_RECORD = "O‘chirishni bekor qilish"
 IMPORT_SAVE = "Tasdiqlash va import qilish"
 SKIP = "O‘tkazib yuborish"
+SEARCH_STAFF = "🔎 Xodimni qidirish"
 NEXT = "Keyingi ›"
 PREVIOUS = "‹ Oldingi"
 REPORT_EXPORT = "Hisobotni Excelga chiqarish"
@@ -148,7 +149,7 @@ class StaffMenu:
              *([self.discipline_entry] if uid == self.study_admin and self.discipline_entry else []),
              REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
 
-    async def paged(self, message, session, heading, rows, extras=()):
+    async def paged(self, message, session, heading, rows, extras=(), *, leading=()):
         session.items = rows
         last = max(0, (len(rows) - 1) // PAGE_SIZE)
         session.page = max(0, min(session.page, last))
@@ -161,7 +162,7 @@ class StaffMenu:
             buttons.append(PREVIOUS)
         if session.page < last:
             buttons.append(NEXT)
-        await message.answer(heading, reply_markup=keys([*buttons, *extras, MENU, BACK]))
+        await message.answer(heading, reply_markup=keys([*leading, *buttons, *extras, MENU, BACK]))
 
     async def prompt(self, message, session):
         custom = self.store.custom()
@@ -217,7 +218,7 @@ class StaffMenu:
                 for key, record in entries if not query or data.norm(query) in data.norm(
                     record.get("name") or record.get("position"))]
         session.mode = "list"
-        await self.paged(message, session, f"Ro‘yxat · {len(rows)} yozuv\nQidirish uchun F.I.O. yozing.", rows)
+        await self.paged(message, session, f"Ro‘yxat · {len(rows)} yozuv\nQidirish uchun F.I.O. yozing.", rows, leading=(SEARCH_STAFF,))
 
     async def reports(self, message, session):
         session.mode = "reports"
@@ -529,6 +530,16 @@ class StaffMenu:
                 session.mode = "import"
                 await message.answer("To‘ldirilgan .xlsx faylni yuboring.", reply_markup=keys([MENU, BACK]))
             return
+        if mode in {"list", "list_search"}:
+            if text == SEARCH_STAFF:
+                session.mode = "list_search"
+                await message.answer("Xodimning ismi, familiyasi yoki to‘liq F.I.O.sini yozing.",
+                                     reply_markup=keys([LIST, MENU, BACK]))
+                return
+            if text == LIST or (mode == "list_search" and text):
+                session.page = 0
+                await self.list_records(message, session, "" if text == LIST else text)
+                return
         if text in (NEXT, PREVIOUS):
             session.page += 1 if text == NEXT else -1
             if mode == "field":
@@ -538,7 +549,7 @@ class StaffMenu:
             elif mode == "reports":
                 await self.reports(message, session)
             elif mode == "list":
-                await self.paged(message, session, "Xodimlar ro‘yxati", session.items)
+                await self.paged(message, session, "Xodimlar ro‘yxati", session.items, leading=(SEARCH_STAFF,))
             elif mode == "import_review_list":
                 await self.review_queue(message, session)
             elif mode == "import_review_fields":
