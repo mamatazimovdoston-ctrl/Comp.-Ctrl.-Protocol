@@ -20,6 +20,7 @@ MENU = "Xodimlar menyusi"
 LIST = "Xodimlar ro‘yxati"
 NEW = "Xodim qo‘shish"
 VACANT = "Vakant joy qo‘shish"
+FILL_VACANCY = "Vakant joyga xodim kiritish"
 REPORTS = "Hisobotlar"
 IMPORT = "Excel import"
 EXPORT = "Excel eksport"
@@ -214,7 +215,9 @@ class StaffMenu:
         heading = f"{name}\nTahrirlash uchun maydonni tanlang."
         if session.record.get("birth"):
             heading += f"\nYoshi: {data.age(session.record, data.today())}"
-        await self.paged(message, session, heading, rows, (SAVE, DELETE_RECORD) if session.key is not None else (SAVE,))
+        actions = (SAVE, DELETE_RECORD) if session.key is not None else (SAVE,)
+        leading = (FILL_VACANCY,) if session.key is not None and session.is_vacant else ()
+        await self.paged(message, session, heading, rows, actions, leading=leading)
 
     async def list_records(self, message, session, query="", *, by_court=False):
         entries = sorted(self.store.records(), key=lambda entry: data.roster_order(entry[1]))
@@ -607,7 +610,16 @@ class StaffMenu:
                 session.index += 1
                 await self.prompt(message, session)
         elif mode == "review":
-            if text == SAVE:
+            if text == FILL_VACANCY and session.key is not None and session.is_vacant:
+                custom = self.store.custom()
+                rate = session.record["rate"].partition("(")[2].rstrip(")")
+                session.record["rate"] = data.clean_value(
+                    "rate", "choice", rate, session.record, custom, self.store.positions())
+                session.is_vacant = False
+                session.index = next(i for i, field in enumerate(data.fields(custom)) if field[0] == "name")
+                session.page = 0
+                await self.prompt(message, session)
+            elif text == SAVE:
                 self.store.save(session.record, session.key)
                 await message.answer("Yozuv saqlandi.")
                 await self.main(message, message.from_user.id, session.script)
