@@ -23,6 +23,8 @@ VACANT = "Vakant joy qo‘shish"
 REPORTS = "Hisobotlar"
 IMPORT = "Excel import"
 EXPORT = "Excel eksport"
+EXPORT_NEW = "Excel eksport yangi"
+IMPORT_NEW = "Excel import yangi"
 SETTINGS = "Menyu sozlamalari"
 NEW_FIELD = "Yangi menyu qo‘shish"
 NEW_POSITION = "Lavozim qo‘shish"
@@ -149,7 +151,7 @@ class StaffMenu:
         await LocalizedMessage(message, session).answer("Xodimlar boshqaruvi", reply_markup=keys(
             [LIST, NEW, VACANT, NEEDS_REVIEW, *(["O‘qish arizalari"] if uid == self.study_admin else []),
              *([self.discipline_entry] if uid == self.study_admin and self.discipline_entry else []),
-             REPORTS, IMPORT, EXPORT, SETTINGS, CHANGE_SCRIPT, BACK]))
+             REPORTS, IMPORT, IMPORT_NEW, EXPORT, EXPORT_NEW, SETTINGS, CHANGE_SCRIPT, BACK]))
 
     async def paged(self, message, session, heading, rows, extras=(), *, leading=()):
         session.items = rows
@@ -300,7 +302,7 @@ class StaffMenu:
         rows = [(display(value), value) for value in sorted(value_set)]
         await self.paged(message, session, f"{data.LABELS[key]} filtrini tanlang.", rows, (ALL,))
 
-    async def export(self, message, session=None):
+    async def export(self, message, session=None, *, compact=False):
         records = [record for _, record in self.store.records()]
         index = session.report if session else None
         custom_key = index if isinstance(index, str) else None
@@ -308,8 +310,9 @@ class StaffMenu:
             index = 0
         file = await asyncio.to_thread(data.export_xlsx, records, self.store.custom(),
                                        index, session.filters if session else None, custom_key,
-                                       message.session.script, self.store.positions(), self.store.layout())
-        name = convert("Hisobot" if session else "Xodimlar", message.session.script)
+                                       message.session.script, self.store.positions(),
+                                       None if compact else self.store.layout(), compact=compact)
+        name = convert("Hisobot" if session else "Xodimlar-yangi" if compact else "Xodimlar", message.session.script)
         await message.answer_document(BufferedInputFile(file, filename=name + ".xlsx"))
 
     async def review_queue(self, message, session):
@@ -535,13 +538,14 @@ class StaffMenu:
                 await self.list_records(message, session)
             elif text == REPORTS:
                 await self.reports(message, session)
-            elif text == EXPORT:
-                await self.export(message)
+            elif text in {EXPORT, EXPORT_NEW}:
+                await self.export(message, compact=text == EXPORT_NEW)
             elif text == SETTINGS:
                 await self.settings(message, session)
-            elif text == IMPORT:
+            elif text in {IMPORT, IMPORT_NEW}:
                 session.mode = "import"
-                await message.answer("To‘ldirilgan .xlsx faylni yuboring.", reply_markup=keys([MENU, BACK]))
+                prompt = "Yangi shakldagi .xlsx faylni yuboring." if text == IMPORT_NEW else "To‘ldirilgan .xlsx faylni yuboring."
+                await message.answer(prompt, reply_markup=keys([MENU, BACK]))
             return
         if mode in {"list", "list_search", "court_search"}:
             if text == SEARCH_STAFF:
@@ -677,7 +681,7 @@ class StaffMenu:
                 payload = await asyncio.to_thread(data.import_audit_xlsx, session.audit, session.script, session.audit_summaries)
                 name = convert("Import tekshiruvi", session.script) + ".xlsx"
                 await message.answer_document(BufferedInputFile(payload, filename=name))
-            elif text == IMPORT:
+            elif text in {IMPORT, IMPORT_NEW}:
                 session.pending = None
                 session.audit.clear()
                 session.audit_summaries.clear()

@@ -290,6 +290,8 @@ def clean_value(key, kind, raw, record, custom, positions=()):
     if kind == "choice":
         entries = options(key, record, custom, positions)
         given = str(raw).strip()
+        if key == "specialty" and norm(given) == norm("Вилоят суди"):
+            given = "ВС Бўлим"
         if key == "rate":
             try:
                 return next(value for value in entries if not value.startswith("Вакант")
@@ -929,7 +931,7 @@ def mark_duplicate_names(roster):
         font=Font(color="9C0006"), fill=PatternFill(patternType="solid", fgColor="FFC7CE")))
 
 
-def template_book(records, custom, report, filters, positions):
+def template_book(records, custom, report, filters, positions, *, compact=False):
     positions = tuple(positions)
     book = load_workbook(TEMPLATE, keep_links=False)
     roster = book.worksheets[0]
@@ -995,6 +997,8 @@ def template_book(records, custom, report, filters, positions):
             if key == "rate" and value and not vacant(record):
                 value = float(value)
             put_value(roster, row, column, value)
+        if compact:
+            continue
         for column, field in enumerate(PRIOR_SERVICE_FIELDS, 27):
             put_value(roster, row, column, record.get(field[0]))
         for column, field in enumerate(STUDY_FIELDS, FIRST_STUDY_COLUMN):
@@ -1012,6 +1016,17 @@ def template_book(records, custom, report, filters, positions):
         if key in courts:
             court_cell.value = courts[key]
     apply_position_layout(book, records, norm, report_position_rank, regional_position_rank, positions)
+    if compact:
+        book.remove(vacancy)
+        roster.delete_cols(25, roster.max_column - 24)
+        roster.auto_filter.ref = f"A7:X{REGISTER_LAST_ROW}"
+        province = re.compile(re.escape("ВС Бўлим"), re.IGNORECASE)
+        for tab in book:
+            for cell in tab._cells.values():
+                if isinstance(cell.value, str) and province.search(cell.value):
+                    cell.value = province.sub("Вилоят суди", cell.value)
+                    if cell.data_type == "s" and tab.title in {"Жинси", "Миллати", "Маълумоти", "Ёши"}:
+                        tab.row_dimensions[cell.row].hidden = False
     book.active = 0 if report is None else report + 1
     for tab in book.worksheets:
         tab.sheet_view.tabSelected = tab is book.active
@@ -1353,9 +1368,9 @@ def share_register_formulas(roster, lookup):
                 cell.value = follower
 
 
-def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False):
+def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False, *, compact=False):
     if custom_key is None:
-        book = template_book(records, custom, report, filters, positions)
+        book = template_book(records, () if compact else custom, report, filters, positions, compact=compact)
     else:
         book = Workbook()
         book.active.title = "Hisobot"
@@ -1365,12 +1380,13 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
     roster, lookup = (book.worksheets[0], book.worksheets[-1]) if custom_key is None else (None, None)
     if script or (layout and custom_key is None):
         localize_workbook(book, script or "cyrillic", layout if custom_key is None else None)
-    if custom_key is None and not print_report:
+    if custom_key is None and not print_report and not compact:
         add_rank_reminders(book.worksheets[0], script or "cyrillic")
         add_prior_service_columns(roster, script or "cyrillic")
         add_study_columns(roster, script or "cyrillic", len(custom))
         lookup = book.worksheets[-1]
         add_attestation_reminders(book.worksheets[0], lookup, script or "cyrillic")
+    if custom_key is None and not print_report:
         _, position_range = next(book.defined_names["лавозим"].destinations)
         position_cells = [row[0] for row in lookup[position_range.replace("$", "")] if row[0].value]
         script_name = script or "cyrillic"
