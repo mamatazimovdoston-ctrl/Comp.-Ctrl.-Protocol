@@ -12,8 +12,10 @@ import sqlite3
 import unicodedata
 from zoneinfo import ZoneInfo
 from zipfile import ZipFile
+from xml.etree import ElementTree as ET
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.comments import Comment
 from openpyxl.formatting.rule import FormulaRule
 from openpyxl.formula.translate import Translator
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -1368,6 +1370,44 @@ def share_register_formulas(roster, lookup):
                 cell.value = follower
 
 
+# The coordinates set the visible Excel note boxes above row 6.
+COMPACT_NOTES = {
+    "D6": ("Вилоят суди — фақат умумюрисдикция вилоят судидаги ходимларга танланади.",
+           (4, 8, 2, 0, 7, 0, 5, 0)),
+    "J6": ("Агарда вакант иш ўрни бўлса 1, 2, 3, 5, 9 устунлар тўлдирилиши шарт. "
+           "Қайси лавозим қанча ставкада вакантлиги кўрсатилади.", (8, 5, 0, 2, 12, 0, 4, 0)),
+    "N6": ("Агарда юридик бакалавр бўлиб, магистр бошқа йўналишни битирган бўлса, "
+           "ОЛИЙ ЮРИДИК БАКАЛАВР танланади.", (12, 5, 0, 2, 15, 0, 5, 0)),
+    "Q6": ("Агарда олдинги иш жойидаги даражаси Олий суд раиси томонидан суд ходимига "
+           "бериладиган даражага тенглаштирилган бўлса, Олий суд танланади.",
+           (16, 5, 0, 2, 19, 0, 5, 0)),
+}
+
+
+def show_compact_notes(stream):
+    """Set note positions and visibility in the VML written by openpyxl."""
+    excel = "{urn:schemas-microsoft-com:office:excel}"
+    vml = "{urn:schemas-microsoft-com:vml}"
+    anchors = {column_index_from_string(ref[:-1]) - 1: coordinates
+               for ref, (_, coordinates) in COMPACT_NOTES.items()}
+    output = BytesIO()
+    with ZipFile(stream) as source, ZipFile(output, "w") as target:
+        for entry in source.infolist():
+            content = source.read(entry)
+            if entry.filename == "xl/drawings/commentsDrawing1.vml":
+                drawing = ET.fromstring(content)
+                for shape in drawing.findall(f"{vml}shape"):
+                    note = shape.find(f"{excel}ClientData")
+                    column = int(note.findtext(f"{excel}Column"))
+                    if note.findtext(f"{excel}Row") == "5" and column in anchors:
+                        shape.set("style", shape.get("style").replace("visibility:hidden", "visibility:visible"))
+                        ET.SubElement(note, f"{excel}Anchor").text = ", ".join(map(str, anchors[column]))
+                        ET.SubElement(note, f"{excel}Visible")
+                content = ET.tostring(drawing)
+            target.writestr(entry, content)
+    return output.getvalue()
+
+
 def export_xlsx(records, custom, report=None, filters=None, custom_key=None, script=None, positions=(), layout=None, print_report=False, *, compact=False):
     if custom_key is None:
         book = template_book(records, () if compact else custom, report, filters, positions, compact=compact)
@@ -1444,9 +1484,13 @@ def export_xlsx(records, custom, report=None, filters=None, custom_key=None, scr
     book.security.set_workbook_password(password)
     if roster is not None and not print_report:
         share_register_formulas(roster, lookup)
+    if compact and roster is not None:
+        for address, (text, _) in COMPACT_NOTES.items():
+            roster[address].comment = Comment(convert(text, script or "cyrillic"), "Court HR",
+                                              height=59, width=245)
     stream = BytesIO()
     book.save(stream)
-    return stream.getvalue()
+    return show_compact_notes(stream) if compact and roster is not None else stream.getvalue()
 
 
 def import_audit_xlsx(audit, script, summaries=()):
