@@ -8,7 +8,7 @@ from zipfile import ZipFile
 from aiogram.types import BufferedInputFile
 from docx import Document
 
-from staff_data import CATALOG, norm
+from staff_data import CATALOG, SAMARKAND_ECONOMIC_COURT, SAMARKAND_INTERDISTRICT_NAME, norm
 from staff_menu import keys
 
 ADMIN = "Obyektivka"
@@ -122,7 +122,12 @@ class Objective:
                 await message.answer("Sud nomini ro‘yxatdagi shaklda yozing.", reply_markup=keys([CANCEL]))
             elif "court" not in draft:
                 courts = {norm(court): court for _, court in CATALOG["court_pairs"]}
-                court = courts.get(norm(text))
+                court_key = norm(text)
+                court = courts.get(court_key)
+                if draft["category"] == "Iqtisod" and court_key in {
+                    norm(SAMARKAND_ECONOMIC_COURT), norm(SAMARKAND_INTERDISTRICT_NAME),
+                }:
+                    court = SAMARKAND_ECONOMIC_COURT
                 if not court:
                     await message.answer("Sud nomi topilmadi. Masalan, «Bulung‘ur t.s» shaklida yozing.")
                     return True
@@ -140,7 +145,10 @@ class Objective:
             else:
                 sample = self.sample()
                 if not sample:
-                    await message.answer("Asosiy admin Word namunasini yuklagach tekshiruv boshlanadi.")
+                    await message.answer(
+                        "Word namunasi hozircha saqlanmagan. Admin asosiy botdagi «Obyektivka namunasi» "
+                        "bo‘limiga namunani yuborgach, shu faylni bu yerga qayta yuboring."
+                    )
                     return True
                 try:
                     doc, data = await self.word(message)
@@ -167,7 +175,10 @@ class Objective:
                 db.execute("INSERT INTO objective_sample VALUES (1,?,?) ON CONFLICT(id) DO UPDATE "
                            "SET name=excluded.name,body=excluded.body", (doc.file_name[:180], data))
             self.admin_upload = False
-            await message.answer("Namuna saqlandi. Desk bot tekshiruvdan foydalanishi mumkin.", reply_markup=keys([ADMIN]))
+            await message.answer(
+                "Namuna saqlandi. Shakllantirish yo‘riqnomasini ochish uchun «Obyektivka namunasi»ni bosing.",
+                reply_markup=keys([SAMPLE, ADMIN]),
+            )
         elif text == UPLOAD:
             self.admin_upload = True
             await message.answer("Asl .docx namunani fayl sifatida yuboring.", reply_markup=keys([ADMIN]))
@@ -177,9 +188,15 @@ class Objective:
         elif text == SAMPLE:
             sample = self.sample()
             if sample:
-                await message.answer_document(BufferedInputFile(sample[1], filename=sample[0]))
+                self.admin_upload = False
+                await message.answer_document(
+                    BufferedInputFile(sample[1], filename=sample[0]),
+                    caption="Obyektivka namunasi va uni shakllantirish bo‘yicha yo‘riqnoma.",
+                )
             else:
-                await message.answer("Namuna hali yuklanmagan.", reply_markup=keys([UPLOAD, ADMIN]))
+                self.admin_upload = True
+                await message.answer("Namuna hali saqlanmagan. Asl .docx faylni shu yerga yuboring.",
+                                     reply_markup=keys([ADMIN]))
         elif text in GROUPS:
             with closing(self.store.connect()) as db:
                 courts = db.execute("SELECT DISTINCT court FROM objective_docs WHERE category=? ORDER BY court", (text,)).fetchall()
