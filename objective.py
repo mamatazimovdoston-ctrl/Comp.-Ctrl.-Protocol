@@ -8,7 +8,7 @@ from zipfile import ZipFile
 from aiogram.types import BufferedInputFile
 from docx import Document
 
-from staff_data import CATALOG, SAMARKAND_ECONOMIC_COURT, SAMARKAND_INTERDISTRICT_NAME, norm
+from staff_data import CATALOG, norm
 from staff_menu import keys
 
 ADMIN = "Obyektivka"
@@ -122,12 +122,7 @@ class Objective:
                 await message.answer("Sud nomini ro‘yxatdagi shaklda yozing.", reply_markup=keys([CANCEL]))
             elif "court" not in draft:
                 courts = {norm(court): court for _, court in CATALOG["court_pairs"]}
-                court_key = norm(text)
-                court = courts.get(court_key)
-                if draft["category"] == "Iqtisod" and court_key in {
-                    norm(SAMARKAND_ECONOMIC_COURT), norm(SAMARKAND_INTERDISTRICT_NAME),
-                }:
-                    court = SAMARKAND_ECONOMIC_COURT
+                court = courts.get(norm(text))
                 if not court:
                     await message.answer("Sud nomi topilmadi. Masalan, «Bulung‘ur t.s» shaklida yozing.")
                     return True
