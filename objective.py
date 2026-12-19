@@ -37,40 +37,10 @@ def read_word(data):
         raise ValueError("Word faylini o‘qib bo‘lmadi. Oddiy .docx fayl yuboring.") from exc
 
 
-def review_word(sample_bytes, submitted_bytes):
-    sample = read_word(sample_bytes)
-    submitted = read_word(submitted_bytes)
-    issues = []
-    paragraphs = {norm(p.text) for p in submitted.paragraphs}
-    for paragraph in sample.paragraphs:
-        title = paragraph.text.strip()
-        if title and paragraph.style.name.startswith("Heading") and norm(title) not in paragraphs:
-            issues.append(f"«{title[:100]}» sarlavhasi topilmadi.")
-    if len(sample.tables) != len(submitted.tables):
-        issues.append(f"Jadvallar soni · namunada {len(sample.tables)}, faylda {len(submitted.tables)}.")
-    for number, (expected, actual) in enumerate(zip(sample.tables, submitted.tables), 1):
-        if len(expected.columns) != len(actual.columns):
-            issues.append(f"{number}-jadval · ustunlar sonini tekshiring.")
-            continue
-        if len(actual.rows) < len(expected.rows):
-            issues.append(f"{number}-jadval · namunaga qaraganda qatorlar kam.")
-        for row_no, (source_row, target_row) in enumerate(zip(expected.rows, actual.rows), 1):
-            for col_no, (source, target) in enumerate(zip(source_row.cells, target_row.cells), 1):
-                label = source.text.strip()
-                if label.endswith(":") and "\n" not in label and len(label) <= 80:
-                    if not norm(target.text).startswith(norm(label)):
-                        issues.append(f"{number}-jadval, {row_no}-qator, {col_no}-ustun · «{label}» maydoni topilmadi.")
-                    elif (
-                        col_no < len(source_row.cells) and col_no < len(target_row.cells)
-                        and source_row.cells[col_no].text.strip()
-                        and not target_row.cells[col_no].text.strip()
-                    ):
-                        issues.append(f"{number}-jadval, {row_no}-qator · «{label}» qiymati bo‘sh.")
-    issues = list(dict.fromkeys(issues))
-    if not issues:
-        return "Avtomatik tuzilma tekshiruvida farq topilmadi. Mazmunni admin ko‘rib chiqadi."
-    more = f"\nYana {len(issues)-15} ta farq." if len(issues)>15 else ""
-    return "Tekshiring.\n" + "\n".join(f"• {issue}" for issue in issues[:15]) + more
+def review_word(submitted_bytes):
+    read_word(submitted_bytes)
+    return ("Word fayli ochildi. Yo‘riqnoma bandlari bo‘yicha avtomatik tekshiruv hali sozlanmagan. "
+            "Asosiy admin hujjatni namuna asosida ko‘rib chiqadi.")
 
 
 class Objective:
@@ -147,7 +117,7 @@ class Objective:
                     return True
                 try:
                     doc, data = await self.word(message)
-                    report = await asyncio.to_thread(review_word, sample[1], data)
+                    report = await asyncio.to_thread(review_word, data)
                 except ValueError as exc:
                     await message.answer(str(exc))
                     return True
