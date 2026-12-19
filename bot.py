@@ -21,6 +21,7 @@ from pdf_tools import BACK, ENTRY, MIB, PdfTools, positive_env
 from staff_data import StaffStore
 from study_requests import StudyRequests
 from discipline import Discipline, ENTRY as DISCIPLINE_ENTRY
+from objective import Objective, ADMIN as OBJECTIVE_ADMIN, DESK as OBJECTIVE_DESK
 from reserve_protocol import ENTRY as RESERVE_ENTRY, HISTORY as RESERVE_HISTORY, ReserveProtocol
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
@@ -115,6 +116,7 @@ pdf_tools: PdfTools | None = None
 staff_menu: StaffMenu | None = None
 study_requests: StudyRequests | None = None
 discipline: Discipline | None = None
+objective: Objective | None = None
 reserve_protocol = ReserveProtocol(TEMPLATE.parent)
 
 
@@ -129,6 +131,8 @@ def main_menu(uid=None):
         rows.append([RESERVE_ENTRY, RESERVE_HISTORY] if reserve_protocol.history_path else [RESERVE_ENTRY])
     if discipline and uid == discipline.study.admin:
         rows.append([DISCIPLINE_ENTRY])
+    if objective and uid == objective.study.admin:
+        rows.append([OBJECTIVE_ADMIN])
     return keyboard(*rows, [SAMPLE, HELP])
 
 async def ask(m,s):
@@ -170,6 +174,8 @@ async def handle(m):
             discipline_text = (m.text or "").strip()
             if staff_session:
                 discipline_text = staff_menu.canonical_text(uid, discipline_text)
+            if objective and await objective.admin(m, uid, discipline_text):
+                return
             if await discipline.admin(m, uid, discipline_text, script=script):
                 return
         except ValueError as exc:
@@ -360,6 +366,10 @@ async def route(m: Message):
                 await m.answer("Botdan shaxsiy chatda foydalaning.")
                 return
             try:
+                if objective and (m.text or "").strip() == OBJECTIVE_DESK and discipline:
+                    discipline.drafts.pop(uid, None)
+                if objective and await objective.desk(m, uid):
+                    return
                 if discipline and await discipline.desk(m, uid):
                     return
                 await study_requests.handle(m, uid, m.text or "", desk=True)
@@ -466,7 +476,7 @@ async def expire_sessions():
 async def main():
     if not BOT_TOKEN: raise SystemExit('BOT_TOKEN topilmadi. .env yoki Railway Variables orqali kiriting.')
     if not TEMPLATE.is_file(): raise SystemExit('Word shabloni topilmadi.')
-    global pdf_tools, staff_menu, study_requests, discipline
+    global pdf_tools, staff_menu, study_requests, discipline, objective
     staff_db_path = os.getenv("STAFF_DB_PATH")
     mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH")
     if not staff_db_path and mount and Path(mount).is_mount():
@@ -478,7 +488,8 @@ async def main():
             if STUDY_ADMIN_ID in ALLOWED_USER_IDS:
                 study_requests = StudyRequests(staff_menu.store, STUDY_ADMIN_ID)
                 discipline = Discipline(study_requests)
-                study_requests.desk_extra = (DISCIPLINE_ENTRY,)
+                objective = Objective(study_requests)
+                study_requests.desk_extra = (DISCIPLINE_ENTRY, OBJECTIVE_DESK)
                 staff_menu.study_admin = STUDY_ADMIN_ID
                 staff_menu.discipline_entry = DISCIPLINE_ENTRY
             print("Xodimlar boshqaruvi ishga tayyor.", flush=True)
@@ -525,6 +536,7 @@ async def main():
             staff_menu = None
             study_requests = None
             discipline = None
+            objective = None
 
 if __name__=='__main__':
     logging.basicConfig(level=logging.WARNING)
