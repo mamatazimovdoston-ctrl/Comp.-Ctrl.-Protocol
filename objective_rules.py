@@ -37,6 +37,33 @@ def latin(text):
     return convert(text, "latin").casefold()
 
 
+TASHKENT_DISTRICTS = {
+    "bektemir", "chilonzor", "mirobod", "mirzo ulug‘bek", "olmazor",
+    "sergeli", "shayxontohur", "uchtepa", "yakkasaroy", "yangihayot",
+    "yunusobod", "yashnobod",
+}
+FOREIGN_PLACE = re.compile(r"respublikasi|federatsiyasi|\bshtati\b")
+
+
+def relative_birth_issue(born):
+    match = re.fullmatch(r"\d{4}\s+yil,\s*(\S.*)", " ".join(born.split()))
+    if not match:
+        return "19-band", "«1965 йил, Сардоба тумани» shaklida yozing."
+    place = match[1]
+    if FOREIGN_PLACE.search(place) and not place.startswith("o‘zbekiston"):
+        if "tumani" in place or not re.search(r"(viloyati|shahri|shtati)$", place):
+            return "19.1-band", "xorij uchun davlat va viloyat yoki shaharni yozing. Tumanni olib tashlang."
+        return None
+    if place == "toshkent shahri":
+        return None
+    district = place.removesuffix(" tumani")
+    if "toshkent shahri" in place or district in TASHKENT_DISTRICTS:
+        return "19-band", "Toshkent shahri uchun tumanni yozmang. «Тошкент шаҳри» deb yozing."
+    if re.search(r"\bviloyati?\b", place) or not re.search(r"\b(tumani|shahri)$", place):
+        return "19-band", "viloyatni olib tashlang. Tug‘ilgan tuman yoki shaharni qoldiring."
+    return None
+
+
 def check_word(doc):
     issues = []
     paragraphs = [Paragraph(node, doc._body) for node in doc.element.body.xpath(".//w:p")]
@@ -90,6 +117,13 @@ def check_word(doc):
     place = values.get("tug‘ilgan joyi", "")
     if "," in place or ("toshkent shahri" in place and re.search(r"\btumani\b", place)):
         issues.append("4–4.3-bandlar · tug‘ilgan joyda vergul ishlatmang. Toshkent shahri uchun tumanni yozmang.")
+    place_text = " ".join(place.split())
+    if place_text and place_text != "toshkent shahri":
+        if FOREIGN_PLACE.search(place_text):
+            if "tumani" in place_text:
+                issues.append("4.3-band · xorijda tug‘ilgan joyda davlat va viloyat yoki shaharni yozing.")
+        elif not re.fullmatch(r".+ viloyati? .+ (?:tumani|shahri)", place_text) or re.search(r"\bviloyat\b", place_text):
+            issues.append("4–4.2-bandlar · avval viloyat nomini «viloyati» shaklida, keyin tuman yoki shaharni yozing.")
     party = values.get("partiyaviyligi", "")
     if party and party != "partiyasiz" and not re.search(r"\(\d{4}\s+y\.\)\s*$", party):
         issues.append("6-band · «партиясиз» yoki partiya nomi va «(2015 й.)» shaklidagi yilni yozing.")
@@ -103,6 +137,17 @@ def check_word(doc):
     if education == "oliy" and re.search(r"fakultet|nomidagi", schools):
         issues.append("8–8.1-bandlar · «Тамомлаган»da fakultet va atoqli shaxs nomini olib tashlang.")
     years = re.findall(r"(?m)^\s*(\d{4})\s+y\.", schools)
+    study_format = r"\((?:kunduzgi|sirtqi|kechki|magistratura)\)"
+    if schools and education in {"oliy", "o‘rta-maxsus"} and not years:
+        issues.append("8-band · «Тамомлаган» maydonida yilni «2010 й.» shaklida yozing.")
+    if education == "oliy" and years and not re.search(study_format, schools):
+        issues.append("8-band · oliy ta’lim shaklini qavs ichida ko‘rsating.")
+    if education == "oliy" and re.search(r"\b(?:kollej|litsey|litsei)", schools):
+        issues.append("8.5-band · oliy ta’limdan oldingi kollej yoki litseyni yozmang.")
+    if education == "o‘rta-maxsus" and re.search(study_format, schools):
+        issues.append("8.6-band · kollej yoki litsey uchun o‘qish shaklini olib tashlang.")
+    if "malaka oshirish" in schools and re.search(r"oylik|haftalik", schools):
+        issues.append("8.8-band · qisqa malaka oshirish kurslarini yozmang.")
     if years != sorted(years):
         issues.append("8.2-band · tamomlagan muassasalarni yil tartibida yozing.")
     if "yurisprudensiya" in specialty or "," in specialty:
@@ -119,6 +164,12 @@ def check_word(doc):
         if not values.get(field):
             label = "Deputatlik yoki saylanadigan organ a’zoligi" if band == "14" else field
             issues.append(f"{band}-band · «{label}» maydonini to‘ldiring.")
+    awards = values.get("davlat mukofotlari bilan taqdirlanganmi", "")
+    if awards and awards != "yo‘q":
+        if re.search(r"esdalik nishoni", awards):
+            issues.append("13.1-band · esdalik nishonini davlat mukofotlari ro‘yxatiga kiritmang.")
+        elif not re.match(r"\d{4}\s+y\.\s+\S", awards):
+            issues.append("13-band · davlat mukofotining olingan yili va nomini yozing.")
     membership = values.get("aʼzosimi", "")
     if membership and membership != "yo‘q" and not re.match(r"\d{4}\s+y\.\s+\S", membership):
         issues.append("14-band · saylangan yil va organni yozing. A’zo bo‘lmasa «йўқ» deb yozing.")
@@ -127,12 +178,21 @@ def check_word(doc):
         issues.append("2-band · ish boshlash sanasini «2021 йил 4 январдан» shaklida yozing.")
     elif not start:
         issues.append("2-band · amaldagi lavozimning ish boshlash sanasini kiriting.")
+    if start:
+        position = profile[start.end():matches[0].start() if matches else len(profile)].strip()
+        if not position or re.search(r"\b(?:jib|fib)\b", position):
+            issues.append("2-band · amaldagi sud nomi va lavozimni to‘liq, qisqartmasiz yozing.")
     if not career:
         issues.append("15-band · «МЕҲНАТ ФАОЛИЯТИ» bo‘limi topilmadi.")
     else:
         work_text = text[career.end():relatives.start() if relatives else len(text)]
         if re.search(r"(?m)^\s*\d{1,2}[./]\d{2,4}.*[-–]", work_text):
             issues.append("15.7-band · ish davrini «2010-2021 йй.» shaklida yozing.")
+        spans = re.findall(r"(?m)^\s*(\d{4})\s*[-–]\s*(\d{4})([^\n]*)", work_text)
+        if any(not re.match(r"\s+yy\.(?:\s|$)", tail) for _, _, tail in spans):
+            issues.append("15.7-band · tugallangan davr oxirida «йй.» yozing.")
+        if any(int(begin) > int(end) for begin, end, _ in spans):
+            issues.append("15-band · ish davrida boshlanish va tugash yillarini tekshiring.")
         if not re.search(r"\b\d{4}\s+y\.\s*[-–]\s*h\.\s*q\.", work_text):
             issues.append("15.8-band · amaldagi ish davrini «2021 й.-ҳ.қ.» shaklida ko‘rsating.")
 
@@ -154,8 +214,17 @@ def check_word(doc):
         normalized_kin = re.sub(r"-\s*", "", kin).replace("\n", " ").replace("‘", "'")
         if normalized_kin not in RELATIONS:
             issues.append(f"17-band · {location}, qarindoshligi · «Отаси» kabi uchinchi shaxs shaklini yozing.")
-        if not re.match(r"\d{4}\s+yil,\s*\S", born):
-            issues.append(f"19-band · {location}, tug‘ilgan joy · «1965 йил, Сардоба тумани» shaklida yozing.")
+        if birth_error := relative_birth_issue(born):
+            band, correction = birth_error
+            issues.append(f"{band} · {location} («{cells[0].text.strip()}»), tug‘ilgan yil va joy · {correction}.")
+        if not name:
+            issues.append(f"18-band · {location} · F.I.O. maydonini to‘ldiring.")
+        if re.search(r"qayin(?:ota|ona|aka|opa|uka|singil)", kin):
+            issues.append(f"17.4-band · {location} · «қайнонаси» kabi so‘zlarda «й» va «н» orasiga «и» qo‘shmang.")
+        if normalized_kin == "qaynsinglisi" and not re.search(r"qaynsing-\s+lisi", kin):
+            issues.append(f"17.3-band · {location} · «Қайнсинг-лиси»ni ikki qatorga bo‘lib yozing.")
+        elif normalized_kin != "qaynsinglisi" and re.search(r"-\s*\n", kin):
+            issues.append(f"17.3-band · {location} · qarindoshlik so‘zini bo‘g‘inlab ajratmang.")
         merged = cells[3]._tc is cells[4]._tc
         if ("vafot etgan" in work or "nikoh bekor qilingan" in work) and not merged:
             issues.append(f"17.2/20.14-bandlar · {location} · ish joyi va yashash joyi kataklarini birlashtiring.")
@@ -165,8 +234,22 @@ def check_word(doc):
             issues.append(f"20.5-band · {location} («{original_relation}»), ish joyi · «Вақтинча ишсиз» deb yozing.")
         elif normalized_kin in FEMALE_RELATIONS and status.startswith("vaqtincha ishsiz"):
             issues.append(f"20.5-band · {location} («{original_relation}»), ish joyi · «Уй бекаси» deb yozing.")
+        if not work:
+            issues.append(f"20-band · {location} · ish joyi va lavozimi maydonini to‘ldiring.")
         if "nafaqada" in work:
             issues.append(f"20.1-band · {location}, ish joyi · «Пенсияда» deb yozing.")
+        if re.fullmatch(r"pensiyada[. ]*", status):
+            issues.append(f"20.1–20.2-bandlar · {location} · oldingi ish joyi va lavozimini yoki «илгари ишламаган»ni yozing.")
+        if re.fullmatch(r"i{1,2}\s+guruh nogironi[. ]*", status):
+            issues.append(f"20.3-band · {location} · oldingi ish joyini yoki «илгари ишламаган»ni yozing.")
+        if ("bola parvarishlash ta" in status or "homiladorlik ta" in status or "tug‘ish ta" in status) and "ilgari" not in status:
+            issues.append(f"20.6-band · {location} · ta’til turi bilan birga oldingi ish joyi va lavozimini yozing.")
+        if "vafot etgan" in status and (not re.search(r"\b\d{4}\s+yil(?:da)?\b", status) or "ilgari" not in status):
+            issues.append(f"20.14–20.15-bandlar · {location} · vafot yili va oxirgi ish joyini yoki «илгари ишламаган»ni yozing.")
+        if "nikoh bekor qilingan" in status and (not re.search(r"\b\d{4}\s+yil", status) or not re.search(r"sud|fhdyo", status)):
+            issues.append(f"17.2-band · {location} · nikohni bekor qilgan organ va qaror sanasini yozing.")
+        if "maktab" in status and "o‘quvchisi" in status and ("viloyat" in status or re.search(r"(o‘rta|umumtaʼlim)\s+maktab", status)):
+            issues.append(f"20.8-band · {location} · maktab raqami va joylashuvini yozing. Viloyat, «ўрта» va «умумтаълим»ni olib tashlang.")
         if re.search(r"\b[12]-?\s*guruh nogiron", work):
             issues.append(f"20.3-band · {location} · guruh uchun I yoki II rim raqamini yozing.")
         if re.search(r"\b\d+\s*[-–]?\s*(sinf|bosqich|kurs)\b", work) or ("talabasi" in work and "fakultet" in work):
@@ -175,6 +258,12 @@ def check_word(doc):
             issues.append(f"20.9-band · {location} · «ўқувчиси» deb yozing.")
         if "magistratura" in work and "talabasi" in work:
             issues.append(f"20.10-band · {location} · magistratura uchun «тингловчиси» deb yozing.")
+        if not merged and not address:
+            issues.append(f"21-band · {location} · amalda yashayotgan manzilni yozing.")
+        if not merged and address and not FOREIGN_PLACE.search(address) and re.match(r"^[^,]+ viloyati,", address):
+            issues.append(f"21-band · {location} · O‘zbekistondagi manzilni tuman yoki shahardan boshlang.")
+        if not merged and "ko‘chasi" in address and not re.search(r"\b(?:raqamsiz\s+uy|\d+[a-zа-я]?\s*[-–]\s*uy|\d+\s*/\s*\d+)", address):
+            issues.append(f"21.5-band · {location} · uy raqamini yoki «рақамсиз уй»ni yozing.")
         if not merged and re.search(r"kvartal|massiv|kvartira|\d+\s*/\s*\d+", address):
             issues.append(f"21.1–21.2-bandlar · {location}, yashash joyi · «даҳаси», «мавзеси», «хонадон» yoki «5-уй, 17-хонадон» shaklini ishlating.")
         if not merged and re.search(r"\b(tuman|shahar|ko‘cha|daha|mavze)\s*(?:,|$)", address):

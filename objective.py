@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing
 from io import BytesIO
+from pathlib import Path
 import re
 from zipfile import ZipFile
 
@@ -21,6 +22,8 @@ NEW = "Word obyektivka yuborish"
 SEND = "Asosiy adminga yuborish"
 CANCEL = "Obyektivkani bekor qilish"
 GROUPS = ("JIB", "FIB", "Iqtisod")
+GUIDE = "Yo‘riqnoma bandlari"
+GUIDE_FILE = Path(__file__).with_name("templates") / "obyektivka-bandlari.md"
 MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -54,12 +57,22 @@ def review_word(submitted_bytes):
         "• 16–21 · qarindoshlar jadvali. Ustunlar soni, qarindoshlik shakli, tug‘ilgan yil, ayrim ish joyi va manzil yozuvlari.",
     ]
     if issues:
-        report.extend(["", "Tuzatish kerak bo‘lgan joylar", *(f"• {issue}" for issue in issues[:14])])
-        if len(issues) > 14:
-            report.append(f"Yana {len(issues) - 14} ta nomuvofiqlik bor.")
+        report.extend(["", "Tuzatish kerak bo‘lgan joylar", *(f"• {issue}" for issue in issues)])
     report.extend(["", "Admin ko‘rigi · pasport, diplom va mehnat daftarchasiga moslik, foto mazmuni "
                    "hamda avtomatik qoida bilan qamralmagan talablar."])
     return not issues, "\n".join(report)
+
+
+async def send_review(message, report, reply_markup=None):
+    if len(report.encode("utf-16-le")) <= 7800:
+        await message.answer(report, reply_markup=reply_markup)
+    else:
+        await message.answer(report.split("\n", 2)[0],
+                             reply_markup=reply_markup)
+        await message.answer_document(
+            BufferedInputFile(report.encode("utf-8"), filename="Obyektivka-tekshiruv.txt"),
+            caption="Barcha topilgan xatolar va bandlar shu faylda.",
+        )
 
 
 class Objective:
@@ -91,7 +104,9 @@ class Objective:
         if text == DESK:
             self.study.drafts.pop((uid, True), None)
             self.drafts.pop(uid, None)
-            await message.answer("Obyektivkalar", reply_markup=keys([NEW, MINE]))
+            await message.answer("Obyektivkalar", reply_markup=keys([NEW, MINE, GUIDE]))
+        elif text == GUIDE:
+            await message.answer_document(BufferedInputFile(GUIDE_FILE.read_bytes(), filename="Obyektivka-bandlari.md"))
         elif text == MINE:
             self.drafts.pop(uid, None)
             with closing(self.store.connect()) as db:
@@ -104,7 +119,7 @@ class Objective:
                 row = db.execute("SELECT name,file_id,result FROM objective_docs WHERE id=? AND sender=?",
                                  (int(match[1]), uid)).fetchone()
             if row:
-                await message.answer(row[2])
+                await send_review(message, row[2])
                 await message.answer_document(row[1])
             else:
                 await message.answer("Obyektivka topilmadi.", reply_markup=keys([MINE, DESK]))
@@ -157,7 +172,7 @@ class Objective:
                     return True
                 draft.update(file_id=doc.file_id, name=doc.file_name[:180], result=report, ready=ready)
                 next_step = "" if ready else "\nTuzatilgan .docx faylni qayta yuboring."
-                await message.answer(report + next_step,
+                await send_review(message, report + next_step,
                                      reply_markup=keys([SEND, CANCEL] if ready else [CANCEL]))
         return True
 
@@ -184,7 +199,9 @@ class Objective:
             await message.answer("Asl .docx namunani fayl sifatida yuboring.", reply_markup=keys([ADMIN]))
         elif text == ADMIN:
             self.admin_upload = False
-            await message.answer("Namuna yoki sud turini tanlang.", reply_markup=keys([SAMPLE, UPLOAD, *GROUPS, "Xodimlar menyusi"]))
+            await message.answer("Namuna yoki sud turini tanlang.", reply_markup=keys([SAMPLE, UPLOAD, GUIDE, *GROUPS, "Xodimlar menyusi"]))
+        elif text == GUIDE:
+            await message.answer_document(BufferedInputFile(GUIDE_FILE.read_bytes(), filename="Obyektivka-bandlari.md"))
         elif text == SAMPLE:
             sample = self.sample()
             if sample:
@@ -226,7 +243,7 @@ class Objective:
                 return True
             group, court, name, file_id, report, stamp = row
             payload = await self.study.desk_bot.download(file_id)
-            await message.answer(f"{group} · {court}\n{stamp} UTC\n\n{report}")
+            await send_review(message, f"{group} · {court}\n{stamp} UTC\n\n{report}")
             await message.answer_document(BufferedInputFile(payload.getvalue(), filename=name))
         else:
             if text.startswith("/") or text:
