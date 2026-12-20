@@ -8,6 +8,7 @@ from zipfile import ZipFile
 from aiogram.types import BufferedInputFile
 from docx import Document
 
+from objective_rules import check_word
 from staff_data import CATALOG, norm
 from staff_menu import keys
 
@@ -15,6 +16,8 @@ ADMIN = "Obyektivka"
 DESK = "Obyektivkalar"
 SAMPLE = "Obyektivka namunasi"
 UPLOAD = "Word namunasini yuklash"
+MINE = "Mening obyektivkalarim"
+NEW = "Word obyektivka yuborish"
 SEND = "Asosiy adminga yuborish"
 CANCEL = "Obyektivkani bekor qilish"
 GROUPS = ("JIB", "FIB", "Iqtisod")
@@ -38,9 +41,14 @@ def read_word(data):
 
 
 def review_word(submitted_bytes):
-    read_word(submitted_bytes)
-    return ("Word fayli ochildi. Yo‘riqnoma bandlari bo‘yicha avtomatik tekshiruv hali sozlanmagan. "
-            "Asosiy admin hujjatni namuna asosida ko‘rib chiqadi.")
+    issues = check_word(read_word(submitted_bytes))
+    if not issues:
+        return True, ("Avtomatik tekshirilgan bandlarda xato topilmadi. "
+                      "Pasport, diplom, mehnat daftarchasi va fotosurat mazmunini admin tekshiradi.")
+    report = "Tuzatish kerak.\n" + "\n".join(f"• {issue}" for issue in issues[:14])
+    if len(issues) > 14:
+        report += f"\nYana {len(issues) - 14} ta nomuvofiqlik bor."
+    return False, report
 
 
 class Objective:
@@ -71,6 +79,26 @@ class Objective:
         text = (message.text or "").strip()
         if text == DESK:
             self.study.drafts.pop((uid, True), None)
+            self.drafts.pop(uid, None)
+            await message.answer("Obyektivkalar", reply_markup=keys([NEW, MINE]))
+        elif text == MINE:
+            self.drafts.pop(uid, None)
+            with closing(self.store.connect()) as db:
+                rows = db.execute("SELECT id,name FROM objective_docs WHERE sender=? ORDER BY id DESC LIMIT 20",
+                                  (uid,)).fetchall()
+            await message.answer("So‘nggi yuborgan obyektivkalaringiz." if rows else "Hali obyektivka yubormagansiz.",
+                                 reply_markup=keys([*(f"Mening faylim №{key} · {name[:55]}" for key, name in rows), DESK]))
+        elif match := re.fullmatch(r"Mening faylim №([0-9]{1,18})(?: · .*)?", text):
+            with closing(self.store.connect()) as db:
+                row = db.execute("SELECT name,file_id,result FROM objective_docs WHERE id=? AND sender=?",
+                                 (int(match[1]), uid)).fetchone()
+            if row:
+                await message.answer(row[2])
+                await message.answer_document(row[1])
+            else:
+                await message.answer("Obyektivka topilmadi.", reply_markup=keys([MINE, DESK]))
+        elif text == NEW:
+            self.study.drafts.pop((uid, True), None)
             self.drafts[uid] = {}
             await message.answer("Sud turini tanlang.", reply_markup=keys([*GROUPS, CANCEL]))
         elif uid not in self.drafts:
@@ -98,7 +126,7 @@ class Objective:
                     return True
                 draft["court"] = court
                 await message.answer("Tayyor .docx obyektivkani yuboring.")
-            elif text == SEND and "file_id" in draft:
+            elif text == SEND and draft.get("ready"):
                 with closing(self.store.connect()) as db, db:
                     record = db.execute(
                         "INSERT INTO objective_docs(sender,category,court,name,file_id,result) VALUES (?,?,?,?,?,?)",
@@ -108,22 +136,17 @@ class Objective:
                 await self.study.notify_admin(message, f"Yangi obyektivka №{record}.\n/obyektivka_och {record}", ADMIN)
                 await message.answer(f"Obyektivka №{record} adminga yuborildi.", reply_markup=keys([DESK]))
             else:
-                sample = self.sample()
-                if not sample:
-                    await message.answer(
-                        "Word namunasi hozircha saqlanmagan. Admin asosiy botdagi «Obyektivka namunasi» "
-                        "bo‘limiga namunani yuborgach, shu faylni bu yerga qayta yuboring."
-                    )
-                    return True
+                if message.document:
+                    draft.pop("ready", None)
                 try:
                     doc, data = await self.word(message)
-                    report = await asyncio.to_thread(review_word, data)
+                    ready, report = await asyncio.to_thread(review_word, data)
                 except ValueError as exc:
                     await message.answer(str(exc))
                     return True
-                draft.update(file_id=doc.file_id, name=doc.file_name[:180], result=report)
+                draft.update(file_id=doc.file_id, name=doc.file_name[:180], result=report, ready=ready)
                 await message.answer(report + "\nTuzatilgan .docx faylni qayta yuborishingiz mumkin.",
-                                     reply_markup=keys([SEND, CANCEL]))
+                                     reply_markup=keys([SEND, CANCEL] if ready else [CANCEL]))
         return True
 
     async def admin(self, message, uid, text):
