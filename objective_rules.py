@@ -29,6 +29,8 @@ RELATIONS = set(convert(
     "Қайнотаси Қайнонаси Қайнакаси Қайнопаси Қайнукаси Қайнсинглиси", "latin"
 ).casefold().replace("‘", "'").split())
 RELATIONS = {word.replace("_", " ") for word in RELATIONS}
+MALE_RELATIONS = {"otasi", "akasi", "ukasi", "o'gli", "qaynotasi", "qaynakasi", "qaynukasi"}
+FEMALE_RELATIONS = {"onasi", "opasi", "singlisi", "qizi", "qaynonasi", "qaynopasi", "qaynsinglisi"}
 
 
 def latin(text):
@@ -157,6 +159,12 @@ def check_word(doc):
         merged = cells[3]._tc is cells[4]._tc
         if ("vafot etgan" in work or "nikoh bekor qilingan" in work) and not merged:
             issues.append(f"17.2/20.14-bandlar · {location} · ish joyi va yashash joyi kataklarini birlashtiring.")
+        status = " ".join(work.split())
+        original_relation = " ".join(cells[0].text.split())
+        if normalized_kin in MALE_RELATIONS and status.startswith("uy bekasi"):
+            issues.append(f"20.5-band · {location} («{original_relation}»), ish joyi · «Вақтинча ишсиз» deb yozing.")
+        elif normalized_kin in FEMALE_RELATIONS and status.startswith("vaqtincha ishsiz"):
+            issues.append(f"20.5-band · {location} («{original_relation}»), ish joyi · «Уй бекаси» deb yozing.")
         if "nafaqada" in work:
             issues.append(f"20.1-band · {location}, ish joyi · «Пенсияда» deb yozing.")
         if re.search(r"\b[12]-?\s*guruh nogiron", work):
