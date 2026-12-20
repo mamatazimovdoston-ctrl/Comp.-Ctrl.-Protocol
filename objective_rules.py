@@ -84,7 +84,10 @@ def check_word(doc):
                                       (section.top_margin, section.left_margin, section.bottom_margin, section.right_margin),
                                       expected):
             if value is None or abs(value.cm - target) > 0.05:
-                issues.append(f"{rule}-band · {name} hoshiya {target:g} sm bo‘lishi kerak.")
+                actual = f"{value.cm:.2f}".rstrip("0").rstrip(".").replace(".", ",") if value is not None else None
+                location = "Qarindoshlar sahifasi" if rule == "16.4" else "Ma’lumotnoma sahifasi"
+                measured = f"{actual} sm → " if actual is not None else ""
+                issues.append(f"{rule}-band · {location}, {name} hoshiya · {measured}{target:g} sm.")
     for paragraph in paragraphs:
         title = latin(paragraph.text).strip()
         if title not in {"maʼlumotnoma", "mehnat faoliyati"}:
@@ -144,7 +147,11 @@ def check_word(doc):
         issues.append("8-band · oliy ta’lim shaklini qavs ichida ko‘rsating.")
     if education == "oliy" and re.search(r"\b(?:kollej|litsey|litsei)", schools):
         issues.append("8.5-band · oliy ta’limdan oldingi kollej yoki litseyni yozmang.")
-    if education == "o‘rta-maxsus" and re.search(study_format, schools):
+    school_entries = re.split(r"(?m)(?=^\s*\d{4}\s+y\.)", schools)
+    if education == "o‘rta-maxsus" and any(
+        re.search(r"\b(?:kollej|litsey|litsei)", entry) and re.search(study_format, entry)
+        for entry in school_entries
+    ):
         issues.append("8.6-band · kollej yoki litsey uchun o‘qish shaklini olib tashlang.")
     if "malaka oshirish" in schools and re.search(r"oylik|haftalik", schools):
         issues.append("8.8-band · qisqa malaka oshirish kurslarini yozmang.")
@@ -230,6 +237,8 @@ def check_word(doc):
             issues.append(f"17.2/20.14-bandlar · {location} · ish joyi va yashash joyi kataklarini birlashtiring.")
         status = " ".join(work.split())
         original_relation = " ".join(cells[0].text.split())
+        if status.startswith("vaktincha ishsiz"):
+            issues.append(f"20.5-band · {location} («{original_relation}»), imlo · «Вақтинча ишсиз» deb yozing.")
         if normalized_kin in MALE_RELATIONS and status.startswith("uy bekasi"):
             issues.append(f"20.5-band · {location} («{original_relation}»), ish joyi · «Вақтинча ишсиз» deb yozing.")
         elif normalized_kin in FEMALE_RELATIONS and status.startswith("vaqtincha ishsiz"):
