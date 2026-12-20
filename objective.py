@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from zipfile import ZipFile
 
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from docx import Document
 
@@ -99,6 +100,27 @@ class Objective:
         data = await message.bot.download(doc)
         return doc, data.getvalue()
 
+    async def refresh_archived_review(self, record_id, file_id, report, bot, payload=None):
+        if not any(marker in report for marker in (
+            "Jadvallar soni · namunada", "namunaga qaraganda qatorlar kam",
+        )):
+            return report
+
+        try:
+            if payload is None:
+                payload = await bot.download(file_id)
+            if payload is None:
+                raise ValueError("Word fayli topilmadi.")
+            _, current_report = await asyncio.to_thread(review_word, payload.getvalue())
+        except (TelegramAPIError, ValueError):
+            return ("Eski tekshiruv natijasi bekor qilingan. Joriy tekshiruv uchun "
+                    "Word faylini qayta yuboring.")
+
+        with closing(self.store.connect()) as db, db:
+            db.execute("UPDATE objective_docs SET result=? WHERE id=? AND result=?",
+                       (current_report, record_id, report))
+        return current_report
+
     async def desk(self, message, uid):
         text = (message.text or "").strip()
         if text == DESK:
@@ -119,7 +141,8 @@ class Objective:
                 row = db.execute("SELECT name,file_id,result FROM objective_docs WHERE id=? AND sender=?",
                                  (int(match[1]), uid)).fetchone()
             if row:
-                await send_review(message, row[2])
+                report = await self.refresh_archived_review(int(match[1]), row[1], row[2], message.bot)
+                await send_review(message, report)
                 await message.answer_document(row[1])
             else:
                 await message.answer("Obyektivka topilmadi.", reply_markup=keys([MINE, DESK]))
@@ -243,6 +266,7 @@ class Objective:
                 return True
             group, court, name, file_id, report, stamp = row
             payload = await self.study.desk_bot.download(file_id)
+            report = await self.refresh_archived_review(int(match[1]), file_id, report, self.study.desk_bot, payload)
             await send_review(message, f"{group} · {court}\n{stamp} UTC\n\n{report}")
             await message.answer_document(BufferedInputFile(payload.getvalue(), filename=name))
         else:
