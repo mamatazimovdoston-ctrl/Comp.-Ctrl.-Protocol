@@ -42,13 +42,24 @@ def read_word(data):
 
 def review_word(submitted_bytes):
     issues = check_word(read_word(submitted_bytes))
-    if not issues:
-        return True, ("Avtomatik tekshirilgan bandlarda xato topilmadi. "
-                      "Pasport, diplom, mehnat daftarchasi va fotosurat mazmunini admin tekshiradi.")
-    report = "Tuzatish kerak.\n" + "\n".join(f"• {issue}" for issue in issues[:14])
-    if len(issues) > 14:
-        report += f"\nYana {len(issues) - 14} ta nomuvofiqlik bor."
-    return False, report
+    report = [
+        "Obyektivka · bandlar bo‘yicha tekshiruv",
+        f"Natija · {len(issues)} ta tuzatish kerak." if issues else "Natija · avtomatik qoidalardan xato topilmadi.",
+        "",
+        "Avtomatik tekshiruv doirasi",
+        "• 1 va 1.1 · sarlavha, hoshiya va fotosurat o‘lchami.",
+        "• 2–7 · ish boshlash va tug‘ilgan sana shakli, tug‘ilgan joy, millat maydoni, partiyaviylik va ta’lim darajasi.",
+        "• 8–14 · ta’lim yozuvi, mutaxassislik, ilmiy daraja va unvon, til yozuvi, mukofot maydoni va deputatlik shakli.",
+        "• 15 · mehnat faoliyati sarlavhasi va ish davri shakllari.",
+        "• 16–21 · qarindoshlar jadvali. Ustunlar soni, qarindoshlik shakli, tug‘ilgan yil, ayrim ish joyi va manzil yozuvlari.",
+    ]
+    if issues:
+        report.extend(["", "Tuzatish kerak bo‘lgan joylar", *(f"• {issue}" for issue in issues[:14])])
+        if len(issues) > 14:
+            report.append(f"Yana {len(issues) - 14} ta nomuvofiqlik bor.")
+    report.extend(["", "Admin ko‘rigi · pasport, diplom va mehnat daftarchasiga moslik, foto mazmuni "
+                   "hamda avtomatik qoida bilan qamralmagan talablar."])
+    return not issues, "\n".join(report)
 
 
 class Objective:
@@ -145,7 +156,8 @@ class Objective:
                     await message.answer(str(exc))
                     return True
                 draft.update(file_id=doc.file_id, name=doc.file_name[:180], result=report, ready=ready)
-                await message.answer(report + "\nTuzatilgan .docx faylni qayta yuborishingiz mumkin.",
+                next_step = "" if ready else "\nTuzatilgan .docx faylni qayta yuboring."
+                await message.answer(report + next_step,
                                      reply_markup=keys([SEND, CANCEL] if ready else [CANCEL]))
         return True
 

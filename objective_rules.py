@@ -18,9 +18,10 @@ FIELDS = {
     "ilmiy unvoni": "11",
     "qaysi chet tillarini biladi": "12",
     "davlat mukofotlari bilan taqdirlanganmi": "13",
+    "aʼzosimi": "14",
 }
 FIELD_LABEL = re.compile(
-    r"(?<!\w)(" + "|".join(map(re.escape, FIELDS)) + r")(?:\s*\([^)]*\))?\s*:",
+    r"(?<!\w)(?:xalq\s+deputatlari[^:]{0,270}?)?(" + "|".join(map(re.escape, FIELDS)) + r")(?:\s*\([^)]*\))?\s*:",
     re.IGNORECASE,
 )
 RELATIONS = set(convert(
@@ -114,7 +115,16 @@ def check_word(doc):
 
     for field, band in FIELDS.items():
         if not values.get(field):
-            issues.append(f"{band}-band · «{field}» maydonini to‘ldiring.")
+            label = "Deputatlik yoki saylanadigan organ a’zoligi" if band == "14" else field
+            issues.append(f"{band}-band · «{label}» maydonini to‘ldiring.")
+    membership = values.get("aʼzosimi", "")
+    if membership and membership != "yo‘q" and not re.match(r"\d{4}\s+y\.\s+\S", membership):
+        issues.append("14-band · saylangan yil va organni yozing. A’zo bo‘lmasa «йўқ» deb yozing.")
+    start = re.search(r"(?m)^\s*\d{4}\s+yil[^\n]*", profile)
+    if start and not re.fullmatch(r"\s*\d{4}\s+yil\s+[1-9]\d?\s+\S+dan\s*", start[0]):
+        issues.append("2-band · ish boshlash sanasini «2021 йил 4 январдан» shaklida yozing.")
+    elif not start:
+        issues.append("2-band · amaldagi lavozimning ish boshlash sanasini kiriting.")
     if not career:
         issues.append("15-band · «МЕҲНАТ ФАОЛИЯТИ» bo‘limi topilmadi.")
     else:
