@@ -4,7 +4,7 @@ Manba — foydalanuvchi yuborgan obyektivka namunasi va yo‘riqnomaning 1–20-
 
 ## Asosiy ma’lumotnoma
 
-- **Namuna formati, 1–3-sahifalar.** «МАЪЛУМОТНОМА», asosiy F.I.O. va «МЕҲНАТ ФАОЛИЯТИ» 14 pt. Hozirgi lavozimdan keyingi bo‘sh abzas 16 pt. Tik fotosurat balandligi 4,5 sm, eni 3,5 sm. Surat topshirish davrida, oq fonda, rasmiy kiyimda olinadi. Fotografdan elektron nusxa olinadi. Skanerlangan surat, yoyilgan soch va zirak rasmlarda xato namunalari sifatida ko‘rsatilgan.
+- **Namuna formati, 1–3-sahifalar.** «МАЪЛУМОТНОМА», asosiy F.I.O. va «МЕҲНАТ ФАОЛИЯТИ» 14 pt. Hozirgi lavozimdan keyingi bo‘sh abzas 16 pt. Tik fotosurat balandligi 4,5 sm, eni 3,5 sm. O‘lcham farqi botda eslatma sifatida chiqadi. Surat topshirish davrida, oq fonda, rasmiy kiyimda olinadi. Fotografdan elektron nusxa olinadi. Skanerlangan surat, yoyilgan soch va zirak rasmlarda xato namunalari sifatida ko‘rsatilgan.
 - **1.** F.I.O., tug‘ilgan joy va sana pasportga mos bo‘lishi kerak. к/қ, х/ҳ, г/ғ, у/ў, е/э, о/а, ф/в, б/п farqlariga e’tibor beriladi.
 - **1.1.** Hoshiyalar — yuqori 1,5 sm, chap 2,5 sm, pastki 1 sm, o‘ng 1 sm.
 - **2.** Amaldagi ish joyi va lavozim to‘liq yoziladi. Sud nomida ЖИБ kabi qisqartma ishlatilmaydi. Sana namunasi «2021 йил 4 январдан». Kun oldida nol va satr oxirida ikki nuqta qo‘yilmaydi.
@@ -26,7 +26,7 @@ Manba — foydalanuvchi yuborgan obyektivka namunasi va yo‘riqnomaning 1–20-
 - **8.4.** Yo‘riqnomada ko‘rsatilgan tartibda to‘g‘ridan-to‘g‘ri tan olinganda ham tan olingan yil yoziladi.
 - **8.5.** OTM tamomlagan bo‘lsa, undan oldingi maktab, kollej va litsey yozilmaydi.
 - **8.6.** Faqat kollej yoki litsey tamomlangan bo‘lsa, yil va nom yoziladi. Ta’lim shakli qo‘shilmaydi.
-- **8.7.** Faqat maktab tamomlangan bo‘lsa, «Тамомлаган»ga «–» qo‘yiladi.
+- **8.7.** Faqat maktab tamomlangan bo‘lsa, «Тамомлаган»ga «–» qo‘yiladi. Texnikum bitirilgan bo‘lsa, bitirgan yil va texnikum nomi yoziladi.
 - **8.8.** Qisqa malaka oshirish kurslari kiritilmaydi.
 - **8.9.** Sudyalar oliy maktabining sudyalikka bir yillik tayyorlovi kiritiladi. Namuna «(магистратура)» shaklida.
 - **9.** Mutaxassislik diplomga mos yoziladi. «Юриспруденция» uchun «ҳуқуқшунос» qo‘llanadi.

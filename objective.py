@@ -45,7 +45,7 @@ def read_word(data):
 
 
 def review_word(submitted_bytes):
-    issues = check_word(read_word(submitted_bytes))
+    issues, reminders = check_word(read_word(submitted_bytes))
     report = [
         "Obyektivka · bandlar bo‘yicha tekshiruv",
         f"Natija · {len(issues)} ta tuzatish kerak." if issues else "Natija · avtomatik qoidalardan xato topilmadi.",
@@ -54,11 +54,15 @@ def review_word(submitted_bytes):
         "• 1 va 1.1 · sarlavha, hoshiya va fotosurat o‘lchami.",
         "• 2–7 · ish boshlash va tug‘ilgan sana shakli, tug‘ilgan joy, millat maydoni, partiyaviylik va ta’lim darajasi.",
         "• 8–14 · ta’lim yozuvi, mutaxassislik, ilmiy daraja va unvon, til yozuvi, mukofot maydoni va deputatlik shakli.",
+        "• 8.7 · faqat maktab bitirilgan bo‘lsa «Тамомлаган»ga «–» qo‘yiladi. "
+        "Texnikum bitirilgan bo‘lsa, bitirgan yil va texnikum nomi yoziladi.",
         "• 15 · mehnat faoliyati sarlavhasi va ish davri shakllari.",
         "• 16–21 · qarindoshlar jadvali. Ustunlar soni, qarindoshlik shakli, tug‘ilgan yil, ayrim ish joyi va manzil yozuvlari.",
     ]
     if issues:
         report.extend(["", "Tuzatish kerak bo‘lgan joylar", *(f"• {issue}" for issue in issues)])
+    if reminders:
+        report.extend(["", "Eslatmalar", *(f"• {reminder}" for reminder in reminders)])
     report.extend(["", "Admin ko‘rigi · pasport, diplom va mehnat daftarchasiga moslik, foto mazmuni "
                    "hamda avtomatik qoida bilan qamralmagan talablar."])
     return not issues, "\n".join(report)
@@ -103,6 +107,7 @@ class Objective:
     async def refresh_archived_review(self, record_id, file_id, report, bot, payload=None):
         if not any(marker in report for marker in (
             "Jadvallar soni · namunada", "namunaga qaraganda qatorlar kam",
+            "Fotosurat · kengligi 3,5 sm, balandligi 4,5 sm bo‘lishi kerak.",
         )):
             return report
 

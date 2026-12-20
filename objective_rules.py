@@ -66,6 +66,7 @@ def relative_birth_issue(born):
 
 def check_word(doc):
     issues = []
+    reminders = []
     paragraphs = [Paragraph(node, doc._body) for node in doc.element.body.xpath(".//w:p")]
     text = "\n".join(latin(p.text) for p in paragraphs)
     career = re.search(r"\bmehnat\s+faoliyati\b", text)
@@ -100,7 +101,8 @@ def check_word(doc):
         issues.append("Fotosurat · Word hujjatida rasm topilmadi.")
     elif not any(abs(int(pic.get("cx", "0")) / 360000 - 3.5) <= 0.08
                  and abs(int(pic.get("cy", "0")) / 360000 - 4.5) <= 0.08 for pic in pictures):
-        issues.append("Fotosurat · kengligi 3,5 sm, balandligi 4,5 sm bo‘lishi kerak.")
+        reminders.append("Fotosurat · tavsiya etilgan o‘lcham 3,5 × 4,5 sm (eni × bo‘yi). "
+                         "Kerak bo‘lsa, Word’da rasmni tanlab, «O‘lcham» bo‘limida sozlang.")
 
     matches = list(FIELD_LABEL.finditer(profile))
     values = {}
@@ -141,7 +143,10 @@ def check_word(doc):
         issues.append("8–8.1-bandlar · «Тамомлаган»da fakultet va atoqli shaxs nomini olib tashlang.")
     years = re.findall(r"(?m)^\s*(\d{4})\s+y\.", schools)
     study_format = r"\((?:kunduzgi|sirtqi|kechki|magistratura)\)"
-    if schools and education in {"oliy", "o‘rta-maxsus"} and not years:
+    if education == "o‘rta-maxsus" and not re.search(r"(?m)^\s*\d{4}\s+y\.\s*[^()\W]", schools):
+        issues.append("8–8.7-bandlar · «Тамомлаган»da bitirgan yil va o‘quv yurti nomini yozing. "
+                      "Texnikum uchun namuna «2024 й. Самарқанд вилояти юридик техникумини».")
+    if schools and education == "oliy" and not years:
         issues.append("8-band · «Тамомлаган» maydonida yilni «2010 й.» shaklida yozing.")
     if education == "oliy" and years and not re.search(study_format, schools):
         issues.append("8-band · oliy ta’lim shaklini qavs ichida ko‘rsating.")
@@ -168,7 +173,7 @@ def check_word(doc):
         issues.append("12-band · tillarni «рус, инглиз ва немис тилларини» shaklida yozing.")
 
     for field, band in FIELDS.items():
-        if not values.get(field):
+        if not values.get(field) and not (field == "tamomlagan" and education == "o‘rta-maxsus"):
             label = "Deputatlik yoki saylanadigan organ a’zoligi" if band == "14" else field
             issues.append(f"{band}-band · «{label}» maydonini to‘ldiring.")
     awards = values.get("davlat mukofotlari bilan taqdirlanganmi", "")
@@ -207,7 +212,7 @@ def check_word(doc):
                            "qarindoshligi" in re.sub(r"[-\s]+", "", latin(table.rows[0].cells[0].text))), None)
     if relative_table is None or len(relative_table.columns) != 5:
         issues.append("16-band · yaqin qarindoshlar jadvali 5 ustunli bo‘lishi kerak.")
-        return issues
+        return issues, reminders
 
     for number, row in enumerate(list(relative_table.rows)[1:], 2):
         cells = row.cells
@@ -277,4 +282,4 @@ def check_word(doc):
             issues.append(f"21.1–21.2-bandlar · {location}, yashash joyi · «даҳаси», «мавзеси», «хонадон» yoki «5-уй, 17-хонадон» shaklini ishlating.")
         if not merged and re.search(r"\b(tuman|shahar|ko‘cha|daha|mavze)\s*(?:,|$)", address):
             issues.append(f"21.3-band · {location}, yashash joyi · «тумани», «шаҳри», «кўчаси», «даҳаси», «мавзеси» shakllarini yozing.")
-    return issues
+    return issues, reminders
