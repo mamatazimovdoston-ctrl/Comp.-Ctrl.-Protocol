@@ -22,6 +22,7 @@ from staff_data import StaffStore
 from study_requests import StudyRequests
 from discipline import Discipline, ENTRY as DISCIPLINE_ENTRY
 from objective import Objective, ADMIN as OBJECTIVE_ADMIN, DESK as OBJECTIVE_DESK
+from objective import CHECK, RECHECK, HOME_MENU, GUIDE, GUIDE_FILE, check_personal_word, send_review
 from reserve_protocol import ENTRY as RESERVE_ENTRY, HISTORY as RESERVE_HISTORY, ReserveProtocol
 from staff_menu import BACK as STAFF_BACK, ENTRY as STAFF_ENTRY, LocalizedMessage, StaffMenu
 
@@ -44,7 +45,7 @@ QUESTIONS=[
 
 def keyboard(*rows):
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=x) for x in row] for row in rows],resize_keyboard=True)
-MENU=keyboard([NEW],[ENTRY],[SAMPLE,HELP])
+MENU=keyboard([NEW],[ENTRY],[CHECK],[SAMPLE,HELP])
 CONFIRM=keyboard([MAKE],[EDIT,CANCEL])
 IMAGE_MENU=keyboard([ACCEPT_IMAGE],[ORIGINAL_IMAGE],[REPLACE_IMAGE,CANCEL])
 SCRIPT_MENU=keyboard(*[[x] for x in SCRIPT_BUTTONS],[CANCEL])
@@ -133,7 +134,48 @@ def main_menu(uid=None):
         rows.append([DISCIPLINE_ENTRY])
     if objective and uid == objective.study.admin:
         rows.append([OBJECTIVE_ADMIN])
+    rows.append([CHECK])
     return keyboard(*rows, [SAMPLE, HELP])
+
+
+async def personal_review(m, uid, text):
+    current = sessions.get(uid)
+    checking = current and current.mode == "objective"
+    if text in {CHECK, RECHECK, "/obyektivka"}:
+        if objective and uid == objective.study.admin:
+            objective.admin_upload = False
+        sessions[uid] = Session(mode="objective")
+        await m.answer("Tayyor obyektivkangizni .doc yoki .docx fayl sifatida yuboring (8 MB gacha). "
+                       "Natija shu chatda chiqadi.", reply_markup=keyboard([GUIDE, HOME_MENU]))
+        return True
+    if not checking:
+        return False
+    if text in {HOME_MENU, CANCEL, "/cancel", "/start"}:
+        sessions.pop(uid, None)
+        await m.answer("Kerakli amalni tanlang.", reply_markup=main_menu(uid))
+    elif text == GUIDE:
+        await m.answer_document(FSInputFile(GUIDE_FILE))
+    elif m.document:
+        current.touched = time.monotonic()
+        await review_upload(m)
+    elif text:
+        sessions.pop(uid, None)
+        return False
+    else:
+        await m.answer("Obyektivkani Word fayli sifatida yuboring.")
+    return True
+
+
+async def review_upload(m):
+    try:
+        async with workers:
+            report = await check_personal_word(m)
+    except ValueError as exc:
+        report = str(exc)
+    except Exception as exc:
+        logging.error("Obyektivka check failed: %s", type(exc).__name__)
+        report = "Tekshiruv yakunlanmadi. Word faylini qayta yuboring."
+    await send_review(m, report, reply_markup=keyboard([RECHECK, HOME_MENU]))
 
 async def ask(m,s):
     await m.answer(QUESTIONS[s.step],reply_markup=keyboard([KEEP],[CANCEL]) if s.step==6 else keyboard([CANCEL]))
@@ -167,6 +209,9 @@ async def handle(m):
     uid=m.from_user.id
     if m.chat.type!=ChatType.PRIVATE:
         await m.answer('Botdan shaxsiy chatda foydalaning.');return
+    text = (m.text or "").strip()
+    if (not ALLOWED_USER_IDS or uid in ALLOWED_USER_IDS) and await personal_review(m, uid, text):
+        return
     if discipline:
         try:
             staff_session = staff_menu.sessions.get(uid) if staff_menu else None
@@ -202,7 +247,6 @@ async def handle(m):
             return
     if ALLOWED_USER_IDS and uid not in ALLOWED_USER_IDS:
         await m.answer('Bu botdan foydalanishga ruxsat berilmagan.');return
-    text=(m.text or '').strip()
     if text == RESERVE_ENTRY and reserve_protocol.ready:
         if staff_menu:
             staff_menu.sessions.pop(uid, None)
@@ -272,6 +316,10 @@ async def handle(m):
         s=Session(mode='script');sessions[uid]=s
         await m.answer('Bayonnoma qaysi yozuvda tayyorlansin?',reply_markup=SCRIPT_MENU);return
     if not s:
+        if m.document and (m.document.file_name or "").lower().endswith((".doc", ".docx")):
+            sessions[uid] = Session(mode="objective")
+            await review_upload(m)
+            return
         await m.answer('Bayonnoma yaratishni boshlang.',reply_markup=main_menu(m.from_user.id));return
     s.touched=time.monotonic()
     if s.mode=='script':

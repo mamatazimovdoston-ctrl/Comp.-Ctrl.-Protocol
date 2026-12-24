@@ -4,17 +4,23 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BufferedInputFile
 from docx import Document
 
+from config import SOFFICE
 from objective_rules import check_word
+from pdf_documents import convert_word
 from staff_data import CATALOG, norm
 from staff_menu import keys
 
 ADMIN = "Obyektivka"
+CHECK = "Obyektivkani tekshirish"
+RECHECK = "Qayta tekshirish"
+HOME_MENU = "Bosh menyu"
 DESK = "Obyektivkalar"
 SAMPLE = "Obyektivka namunasi"
 UPLOAD = "Word namunasini yuklash"
@@ -44,8 +50,24 @@ def read_word(data):
         raise ValueError("Word faylini o‘qib bo‘lmadi. Oddiy .docx fayl yuboring.") from exc
 
 
-def review_word(submitted_bytes):
-    issues, reminders = check_word(read_word(submitted_bytes))
+def review_word(submitted_bytes, *, personal=False, converted=False):
+    document = read_word(submitted_bytes)
+    issues, reminders = check_word(document, converted=converted)
+    if personal:
+        report = ["Obyektivka tekshiruvi"]
+        if issues:
+            report.append(f"🔴 {len(issues)} ta tuzatish")
+        else:
+            report.append("Avtomatik tekshiruvda xato topilmadi.")
+        if reminders:
+            report.append(f"🟡 {len(reminders)} ta eslatma")
+        for index, issue in enumerate(issues, 1):
+            report.append(f"\n{index}. {issue}")
+        if reminders:
+            report.extend(["", *(f"🟡 {note}" for note in reminders)])
+        report.extend(["", "F.I.O., sanalar, diplom va ish tarixini asl hujjatlar bilan solishtiring. "
+                       "Fotosurat mazmunini ham tekshiring."])
+        return not issues, "\n".join(report)
     report = [
         "Obyektivka · bandlar bo‘yicha tekshiruv",
         f"Natija · {len(issues)} ta tuzatish kerak." if issues else "Natija · avtomatik qoidalardan xato topilmadi.",
@@ -68,11 +90,31 @@ def review_word(submitted_bytes):
     return not issues, "\n".join(report)
 
 
+async def check_personal_word(message):
+    attachment = message.document
+    suffix = Path(attachment.file_name or "").suffix.lower()
+    if suffix not in {".doc", ".docx"} or not 0 < (attachment.file_size or 0) <= MAX_BYTES:
+        raise ValueError("8 MB gacha bo‘lgan .doc yoki .docx fayl yuboring.")
+    payload = await message.bot.download(attachment)
+    if payload is None or len(payload.getbuffer()) > MAX_BYTES:
+        raise ValueError("Faylni yuklab bo‘lmadi. 8 MB gacha Word fayl yuboring.")
+    data = payload.getvalue()
+    if suffix == ".doc":
+        with TemporaryDirectory(prefix="obyektivka-") as folder:
+            source = Path(folder) / "input.doc"
+            source.write_bytes(data)
+            target = source.with_suffix(".docx")
+            await convert_word(source, target, 60, SOFFICE)
+            data = target.read_bytes()
+    _, report = await asyncio.to_thread(review_word, data, personal=True, converted=suffix == ".doc")
+    return report
+
+
 async def send_review(message, report, reply_markup=None):
     if len(report.encode("utf-16-le")) <= 7800:
         await message.answer(report, reply_markup=reply_markup)
     else:
-        await message.answer(report.split("\n", 2)[0],
+        await message.answer("\n".join(report.splitlines()[:2]),
                              reply_markup=reply_markup)
         await message.answer_document(
             BufferedInputFile(report.encode("utf-8"), filename="Obyektivka-tekshiruv.txt"),
@@ -227,7 +269,7 @@ class Objective:
             await message.answer("Asl .docx namunani fayl sifatida yuboring.", reply_markup=keys([ADMIN]))
         elif text == ADMIN:
             self.admin_upload = False
-            await message.answer("Namuna yoki sud turini tanlang.", reply_markup=keys([SAMPLE, UPLOAD, GUIDE, *GROUPS, "Xodimlar menyusi"]))
+            await message.answer("Amal yoki sud turini tanlang.", reply_markup=keys([CHECK, SAMPLE, UPLOAD, GUIDE, *GROUPS, "Xodimlar menyusi"]))
         elif text == GUIDE:
             await message.answer_document(BufferedInputFile(GUIDE_FILE.read_bytes(), filename="Obyektivka-bandlari.md"))
         elif text == SAMPLE:

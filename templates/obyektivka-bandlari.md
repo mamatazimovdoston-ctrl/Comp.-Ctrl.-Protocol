@@ -1,6 +1,8 @@
 # Obyektivka yo‘riqnomasi bo‘yicha tekshiruv qaydlari
 
-Manba — foydalanuvchi yuborgan obyektivka namunasi va yo‘riqnomaning 1–20-sahifalari. Quyida rasmlarda ko‘rinadigan bandlar asl raqamlari bilan berilgan. 15.5-band ko‘rinmaydi. Qaydlarda namuna shaxslarining ma’lumotlari takrorlanmagan.
+Manba — «НАМУНА янги (1) ..doc», 1–20-sahifalar. Hujjatda 15.4-banddan keyin 15.6-band keladi.
+
+Court HR bosh menyusida «Obyektivkani tekshirish» tugmasini bosing. Tayyor .doc yoki .docx faylni yuboring. Tuzatishlarni Word hujjatiga kiriting va «Qayta tekshirish» orqali yangi nusxasini yuboring.
 
 ## Asosiy ma’lumotnoma
 

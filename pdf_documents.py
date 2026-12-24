@@ -137,6 +137,8 @@ def validate_word(path):
 
 async def convert_word(source: Path, destination: Path, timeout: int, office: str):
     await asyncio.to_thread(validate_word, source)
+    to_docx = destination.suffix == ".docx"
+    output_filter = "docx:Office Open XML Text" if to_docx else "pdf:writer_pdf_Export"
     with TemporaryDirectory(dir=destination.parent) as directory:
         work = Path(directory)
         profile = work / "profile"
@@ -152,7 +154,7 @@ async def convert_word(source: Path, destination: Path, timeout: int, office: st
         )
         process = await asyncio.create_subprocess_exec(
             office, f"-env:UserInstallation={profile.as_uri()}", "--headless",
-            "--convert-to", "pdf:writer_pdf_Export", "--outdir", str(work), str(source),
+            "--convert-to", output_filter, "--outdir", str(work), str(source),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
             env={key: value for key, value in os.environ.items() if key != "BOT_TOKEN"},
@@ -169,7 +171,9 @@ async def convert_word(source: Path, destination: Path, timeout: int, office: st
             if isinstance(error, asyncio.CancelledError):
                 raise
             raise DocumentError("Word hujjatini aylantirish vaqti tugadi.") from None
-        output = work / f"{source.stem}.pdf"
+        output = work / (source.stem + (".docx" if to_docx else ".pdf"))
         if process.returncode or not output.is_file():
+            if to_docx:
+                raise DocumentError("Word hujjatini ochib bo‘lmadi. Uni .docx sifatida saqlab yuboring.")
             raise DocumentError("Word hujjatini ochib yoki PDFga aylantirib bo‘lmadi.")
         output.replace(destination)
