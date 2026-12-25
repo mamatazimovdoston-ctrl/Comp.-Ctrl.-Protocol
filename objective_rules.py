@@ -64,21 +64,44 @@ def relative_birth_issue(born):
     return None
 
 
+MONTH = r"(?:yanvar|fevral|mart|aprel|may|iyun|iyul|avgust|senty?abr|okty?abr|noyabr|dekabr)"
+MONTH_RANGE = re.compile(rf"\b{MONTH}\s*[-–]\s*{MONTH}\b")
+
+
+def employment_details(details):
+    line = " ".join(MONTH_RANGE.sub("", details).split())
+    if re.search(r"\b(talabasi|tinglovchisi|o‘quvchisi)\b", line):
+        return None, None
+    match = re.fullmatch(
+        r"(.+\b(?:sudi|boshqarmasi|bo‘limi|vazirligi|idorasi|korxonasi|tashkiloti|mchj|aj)ning) (.+)", line
+    )
+    return match.groups() if match else (None, None)
+
+
 def check_career(work_text, issues, reminders):
     periods = list(re.finditer(
         r"(?m)^[ \t]*(\d{4})\s*(?:[-–]\s*(\d{4})\s+yy\.|y\.\s*[-–]\s*h\.\s*q\.)", work_text
     ))
     previous_start = 0
     previous_end = 0
+    previous_employer = None
+    previous_role = None
+    group_reported = False
     for index, period in enumerate(periods):
         stop = periods[index + 1].start() if index + 1 < len(periods) else len(work_text)
         details = work_text[period.end():stop].strip()
         start = int(period[1])
         end = int(period[2]) if period[2] else None
         location = f"Mehnat faoliyati, {index + 1}-yozuv"
-        if end == start and not re.search(
-            r"\b(?:yanvar|fevral|mart|aprel|may|iyun|iyul|avgust|senty?abr|okty?abr|noyabr|dekabr)\s*[-–]", details
-        ):
+        employer, role = employment_details(details)
+        if not employer or employer != previous_employer or start != previous_end:
+            group_reported = False
+        elif role != previous_role and not group_reported:
+            group_reported = True
+            issues.append(f"15.4-band · Mehnat faoliyati, {index}- va {index + 1}-yozuvlar · "
+                          "bir tashkilotdagi ketma-ket lavozimlarni umumiy davr bilan bir qatorda vergul orqali yozing.")
+        previous_employer, previous_role = employer, role
+        if end == start and not MONTH_RANGE.search(details):
             issues.append(f"15.6-band · {location} · {start}–{end} yillari ostiga oylarni yozing, masalan «февраль–декабрь».")
         if re.search(r"\b(?:maktab|kollej|litsey)\w*\s+(?:o‘quvchisi|talabasi)\b", details):
             issues.append(f"15.3-band · {location} · maktab, kollej yoki litseydagi o‘qish davrini olib tashlang.")
@@ -90,6 +113,19 @@ def check_career(work_text, issues, reminders):
             reminders.append(f"15.10-band · {location} · hozirgi sirtqi o‘qishni amaldagi ish joyidan oldin yozing.")
         previous_start = start
         previous_end = end
+
+
+def is_bold(run, paragraph):
+    if run.bold is not None:
+        return run.bold
+    for style in (run.style, paragraph.style):
+        visited = set()
+        while style is not None and style.style_id not in visited:
+            visited.add(style.style_id)
+            if style.font.bold is not None:
+                return style.font.bold
+            style = style.base_style
+    return False
 
 
 def check_family_heading(paragraphs, issues, reminders):
@@ -111,10 +147,16 @@ def check_family_heading(paragraphs, issues, reminders):
                 if len(full_name.split()) >= 2 and not re.search(r"\d", full_name) and full_name != " ".join(name[1].split()):
                     reminders.append("1 va 16.2-bandlar · asosiy sarlavha va qarindoshlar sarlavhasidagi F.I.O. farq qiladi. Pasport bilan solishtiring.")
                 break
-    for run in title.runs:
-        if run.bold is True and "yaqin" in latin(run.text):
-            issues.append("16.5-band · sarlavhada faqat F.I.O.ni qalin yozing. «нинг яқин қариндошлари ҳақида» oddiy yoziladi.")
-            break
+    suffix = re.search(r"(?:нинг|ning)\s+(?:яқин|yaqin)\b", title.text, re.I)
+    if suffix:
+        offset = 0
+        for run in title.runs:
+            boundary = max(0, suffix.start() - offset)
+            bold = is_bold(run, title)
+            if (run.text[:boundary].strip() and not bold) or (run.text[boundary:].strip() and bold):
+                issues.append("16.5-band · sarlavhada faqat F.I.O.ni qalin yozing. «нинг яқин қариндошлари ҳақида» oddiy yoziladi.")
+                break
+            offset += len(run.text)
     following = lines[heading + 1:heading + 3]
     if not following or re.sub(r"\s+", "", latin(following[0].text)) != "maʼlumot":
         issues.append("16.3-band · sarlavhadan keyin «М А Ъ Л У М О Т» yozing.")
@@ -349,9 +391,9 @@ def check_word(doc, *, converted=False):
             issues.append(f"18.1-band · {location} · avval hozirgi familiyani, keyin avvalgisini qavsda yozing.")
         if re.search(r"qayin(?:ota|ona|aka|opa|uka|singil)", kin):
             issues.append(f"17.4-band · {location} · «қайнонаси» kabi so‘zlarda «й» va «н» orasiga «и» qo‘shmang.")
-        if normalized_kin == "qaynsinglisi" and not re.search(r"qaynsing-\s+lisi", kin):
+        if normalized_kin == "qaynsinglisi" and not re.fullmatch(r"qaynsing-\s*lisi", kin):
             issues.append(f"17.3-band · {location} · «Қайнсинг-лиси»ni ikki qatorga bo‘lib yozing.")
-        elif normalized_kin != "qaynsinglisi" and re.search(r"-\s*\n", kin):
+        elif normalized_kin != "qaynsinglisi" and "-" in kin:
             issues.append(f"17.3-band · {location} · qarindoshlik so‘zini bo‘g‘inlab ajratmang.")
         merged = cells[3]._tc is cells[4]._tc
         if ("vafot etgan" in work or "nikoh bekor qilingan" in work) and not merged:

@@ -7,6 +7,7 @@ from docx import Document
 
 import bot
 from objective import review_word
+from objective_rules import check_word
 from tests.test_bot import message
 
 
@@ -57,3 +58,27 @@ def test_converted_margins_are_advisory():
     _, report = review_word(sample_file(), personal=True, converted=True)
     assert "🟡 1.1 va 16.4-bandlar" in report
     assert "Ma’lumotnoma sahifasi, yuqori hoshiya" not in report
+
+
+def test_sample_career_and_family_formatting():
+    doc = Document(BytesIO(sample_file()))
+    doc.paragraphs[3].text = "2018-2021 йй.\nТуман адлия бошқармасининг иш юритувчиси"
+    doc.paragraphs[4].text = "2021 й.-ҳ.қ.\nТуман адлия бошқармасининг бош маслаҳатчиси"
+    heading = doc.add_paragraph()
+    heading.add_run("Алиев Али Валиевич")
+    heading.add_run("нинг яқин қариндошлари ҳақида").bold = False
+    kin = doc.tables[0].cell(1, 0)
+    kin.text = "Қайнсинглиси"
+
+    def relevant_rules():
+        return {issue.split("-band")[0] for issue in check_word(doc)[0]
+                if issue.startswith(("15.4-", "16.5-", "17.3-"))}
+
+    assert relevant_rules() == {"15.4", "16.5", "17.3"}
+    doc.paragraphs[4].text = "2021 й.-ҳ.қ.\nВилоят адлия бошқармасининг бош маслаҳатчиси"
+    heading.style.font.bold = True
+    for text in ("Қайнсинг-лиси", "Қайнсинг-\nлиси"):
+        kin.text = text
+        assert not relevant_rules()
+    heading.runs[1].bold = True
+    assert relevant_rules() == {"16.5"}
